@@ -55,8 +55,8 @@ func custodyHandoffFixture(t *testing.T) custodyHandoff {
 	return f
 }
 
-// assign sets the Environment's Runner and eligibility directly, as a
-// hand-over does, but without its record.
+// assign sets the Environment's Runner and eligibility directly, without a
+// hand-over record.
 func (f custodyHandoff) assign(t *testing.T, runner *model.Runner, eligible bool) {
 	t.Helper()
 	f.exec(t, `UPDATE envs SET runner_id=$3,native_first_eligible=$4 WHERE org_id=$1 AND uuid=$2`, runner.Id, eligible)
@@ -112,6 +112,17 @@ func (f custodyHandoff) handOver(ctx context.Context, request model.EnvironmentC
 	return result, tx.Commit()
 }
 
+// checkCustody runs the Native-first custody check for runner.
+func (f custodyHandoff) checkCustody(t *testing.T, runner *model.Runner) error {
+	t.Helper()
+	tx, err := f.db.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	env, err := f.db.GetEnvironmentByUuid(t.Context(), tx, f.request.OrgID, f.request.EnvironmentUUID, model.GetModeForUpdate)
+	require.NoError(t, err)
+	return model.CheckNativeFirstRunnerAssignment(t.Context(), tx, env, runner)
+}
+
 // custodyState is everything a refused hand-over must leave unchanged.
 type custodyState struct {
 	Epoch       int64
@@ -119,11 +130,11 @@ type custodyState struct {
 	Handoffs    int
 }
 
-func (f custodyHandoff) state(t *testing.T, environment uuid.UUID) custodyState {
+func (f custodyHandoff) state(t *testing.T) custodyState {
 	t.Helper()
-	epoch, err := model.ReadEnvironmentAdmissionEpoch(t.Context(), f.db, nil, f.request.OrgID, environment)
+	epoch, err := model.ReadEnvironmentAdmissionEpoch(t.Context(), f.db, nil, f.request.OrgID, f.request.EnvironmentUUID)
 	require.NoError(t, err)
-	env, err := f.db.GetEnvironmentByUuid(t.Context(), nil, f.request.OrgID, environment, model.GetModeDefault)
+	env, err := f.db.GetEnvironmentByUuid(t.Context(), nil, f.request.OrgID, f.request.EnvironmentUUID, model.GetModeDefault)
 	require.NoError(t, err)
 	var handoffs int
 	require.NoError(t, f.db.(model.Tx).QueryRowContext(t.Context(), `SELECT count(*) FROM environment_custody_handoffs`).Scan(&handoffs))
@@ -139,14 +150,14 @@ func requireConflictCode(t *testing.T, err error, code string) {
 
 func TestEnvironmentCustodyHandoffRecordsOnceAndReplays(t *testing.T) {
 	f := custodyHandoffFixture(t)
-	before := f.state(t, f.request.EnvironmentUUID)
+	before := f.state(t)
 	result, err := f.handOver(t.Context(), f.request)
 	require.NoError(t, err)
 	require.False(t, result.Replayed)
 	recorded := result.Handoff
 	require.Equal(t, before.Epoch+1, recorded.AdmissionEpoch)
 	require.Equal(t, f.legacy.Id, recorded.FromRunnerID)
-	after := f.state(t, f.request.EnvironmentUUID)
+	after := f.state(t)
 	require.Equal(t, recorded.AdmissionEpoch, after.Epoch)
 	require.Equal(t, before.Handoffs+1, after.Handoffs)
 	require.True(t, after.Environment.NativeFirstEligible)
@@ -164,7 +175,7 @@ func TestEnvironmentCustodyHandoffRecordsOnceAndReplays(t *testing.T) {
 		replay.CreatedAt = recorded.CreatedAt
 		require.Equal(t, recorded, replay)
 	}
-	require.Equal(t, after, f.state(t, f.request.EnvironmentUUID), "a replay changes nothing")
+	require.Equal(t, after, f.state(t), "a replay changes nothing")
 
 	differentReason, differentIdentity := f.request, f.request
 	differentReason.Reason = "Another reason"
@@ -175,7 +186,7 @@ func TestEnvironmentCustodyHandoffRecordsOnceAndReplays(t *testing.T) {
 		_, err = model.ReplayEnvironmentCustodyHandoff(t.Context(), f.db, different)
 		requireConflictCode(t, err, model.CustodyHandoffDifferent)
 	}
-	require.Equal(t, after, f.state(t, f.request.EnvironmentUUID))
+	require.Equal(t, after, f.state(t))
 }
 
 func TestEnvironmentCustodyHandoffRefusesEachPrecondition(t *testing.T) {
@@ -221,11 +232,11 @@ func TestEnvironmentCustodyHandoffRefusesEachPrecondition(t *testing.T) {
 		t.Run(trial.name, func(t *testing.T) {
 			f := custodyHandoffFixture(t)
 			trial.arrange(t, &f)
-			before := f.state(t, f.request.EnvironmentUUID)
+			before := f.state(t)
 			result, err := f.handOver(t.Context(), f.request)
 			requireConflictCode(t, err, trial.code)
 			require.Nil(t, result)
-			require.Equal(t, before, f.state(t, f.request.EnvironmentUUID))
+			require.Equal(t, before, f.state(t))
 		})
 	}
 }
@@ -328,16 +339,6 @@ func TestEnvironmentCustodyHandoffRestartsTheNativeChecks(t *testing.T) {
 	})
 }
 
-func (f custodyHandoff) checkCustody(t *testing.T, runner *model.Runner) error {
-	t.Helper()
-	tx, err := f.db.BeginTx(t.Context(), nil)
-	require.NoError(t, err)
-	defer func() { _ = tx.Rollback() }()
-	env, err := f.db.GetEnvironmentByUuid(t.Context(), tx, f.request.OrgID, f.request.EnvironmentUUID, model.GetModeForUpdate)
-	require.NoError(t, err)
-	return model.CheckNativeFirstRunnerAssignment(t.Context(), tx, env, runner)
-}
-
 func TestEnvironmentCustodyHandoffAPI(t *testing.T) {
 	f := custodyHandoffFixture(t)
 	f.settleJobRunnerAdmission(t)
@@ -384,7 +385,7 @@ func TestEnvironmentCustodyHandoffAPI(t *testing.T) {
 	}
 	body := EnvironmentCustodyHandoffRequest{ProjectUuid: f.request.ProjectUUID, EnvironmentUuid: f.request.EnvironmentUUID, FromRunnerUuid: f.request.FromRunnerUUID,
 		NativeTarget: pipelineJSON[NativeExecutionTargetReference](f.request.NativeTarget), ActorId: f.request.ActorID, Reason: f.request.Reason}
-	before := f.state(t, f.request.EnvironmentUUID)
+	before := f.state(t)
 
 	for _, caller := range []uuid.UUID{f.request.ActorID, userid.InternalSystemUuid} {
 		requireErrorCode(t, put(caller, body), http.StatusForbidden, "deployment_admission_service_forbidden")
@@ -406,14 +407,14 @@ func TestEnvironmentCustodyHandoffAPI(t *testing.T) {
 	require.False(t, preview.Replayed)
 	require.Nil(t, preview.AdmissionEpoch)
 	require.Equal(t, f.legacy.Id, preview.FromRunnerId)
-	require.Equal(t, before, f.state(t, f.request.EnvironmentUUID), "a dry run writes nothing")
+	require.Equal(t, before, f.state(t), "a dry run writes nothing")
 	require.Empty(t, publisher.Messages())
 
 	recorded := decode[EnvironmentCustodyHandoff](t, put(dataPlane, body), http.StatusCreated)
 	require.False(t, recorded.Replayed)
 	require.Equal(t, before.Epoch+1, *recorded.AdmissionEpoch)
 	require.Equal(t, body.NativeTarget, recorded.NativeTarget)
-	after := f.state(t, f.request.EnvironmentUUID)
+	after := f.state(t)
 	require.True(t, after.Environment.NativeFirstEligible)
 	require.Equal(t, f.native.Id, after.Environment.RunnerId.Must())
 	messages := publisher.Messages()
@@ -430,6 +431,6 @@ func TestEnvironmentCustodyHandoffAPI(t *testing.T) {
 	different := body
 	different.Reason = "Another reason"
 	requireErrorCode(t, put(dataPlane, different), http.StatusConflict, model.CustodyHandoffDifferent)
-	require.Equal(t, after, f.state(t, f.request.EnvironmentUUID))
+	require.Equal(t, after, f.state(t))
 	require.Len(t, publisher.Messages(), 1)
 }
