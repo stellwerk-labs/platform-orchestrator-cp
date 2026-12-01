@@ -34,8 +34,11 @@ func checkNativeAdmissionHistory(ctx context.Context, tx Tx, env *Environment, v
 	if value.NativeAdmissionWatermark != nil {
 		return errNativeAdmissionHistory
 	}
+	// Without a predecessor the state must be known empty, or be the state a
+	// hand-over took over from the replaced Runner.
 	var required bool
-	if err := tx.QueryRowContext(ctx, `SELECT provider_state_required FROM envs WHERE org_id=$1 AND project_uuid=$2 AND uuid=$3`, env.OrgId, env.ProjectUuid, env.Uuid).Scan(&required); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT provider_state_required AND NOT EXISTS (SELECT 1 FROM environment_custody_handoffs h WHERE h.org_id=envs.org_id AND h.environment_uuid=envs.uuid)
+ FROM envs WHERE org_id=$1 AND project_uuid=$2 AND uuid=$3`, env.OrgId, env.ProjectUuid, env.Uuid).Scan(&required); err != nil {
 		return err
 	}
 	if required {
@@ -44,9 +47,11 @@ func checkNativeAdmissionHistory(ctx context.Context, tx Tx, env *Environment, v
 	return checkNativeExternalHistory(ctx, tx, env, value.NativeTarget)
 }
 
+// Admissions before a hand-over's epoch belong to the Runner it replaced.
 func readNativeAdmissionWatermark(ctx context.Context, tx Tx, env *Environment, selected *NativeExecutionTargetReference) (*NativeAdmissionWatermark, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT admission_id,project_uuid,intent,epoch,outcome,settled_at
  FROM deployment_admission_guards WHERE org_id=$1 AND environment_uuid=$2 AND outcome IS DISTINCT FROM 'absent'
+ AND epoch > COALESCE((SELECT admission_epoch FROM environment_custody_handoffs WHERE org_id=$1 AND environment_uuid=$2),0)
  ORDER BY epoch DESC LIMIT 2`, env.OrgId, env.Uuid)
 	if err != nil {
 		return nil, err

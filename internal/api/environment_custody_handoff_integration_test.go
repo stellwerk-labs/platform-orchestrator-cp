@@ -16,9 +16,9 @@ import (
 	"github.com/stellwerk-labs/platform-orchestrator-cp/internal/opt"
 )
 
-// custodyHandoff is a job-Runner Environment with one settled job-Runner
-// Deployment whose Runner rules select a Native Runner on the same state
-// configuration: the Environment a hand-over is for.
+// custodyHandoff is a job-Runner Environment whose Runner rules select a
+// Native Runner on the same state configuration: the Environment a hand-over
+// is for.
 type custodyHandoff struct {
 	db             model.Databaser
 	native, legacy *model.Runner
@@ -32,20 +32,56 @@ func custodyHandoffFixture(t *testing.T) custodyHandoff {
 	t.Helper()
 	db, native, admission := nativeTargetAdmissionFixture(t)
 	legacy := nativeFirstExtraRunner(t, db, admission.OrgID, "legacy_pool", false)
-	_, err := db.UpdateEnvironment(t.Context(), nil, admission.OrgID, "project", "development", &model.EnvironmentPatch{RunnerId: opt.Of(legacy.Id), UpdatedAt: time.Now()})
-	require.NoError(t, err)
-	written := admission
-	written.NativeTarget = nil
-	_, err = model.AuthorizeDeploymentAdmission(t.Context(), db, written)
-	require.NoError(t, err)
-	_, err = model.SettleDeploymentAdmission(t.Context(), db, written.OrgID, written.AdmissionID, written.ProjectUUID, written.EnvironmentUUID, written.RequestDigest, "succeeded")
-	require.NoError(t, err)
 	nativeFirstRules(t, db, admission.OrgID, model.RunnerRule{RunnerId: native.Id})
-	admission.AdmissionID = uuid.New()
-	return custodyHandoff{db: db, native: native, legacy: legacy, admission: admission, request: model.EnvironmentCustodyHandoff{
+	f := custodyHandoff{db: db, native: native, legacy: legacy, admission: admission, request: model.EnvironmentCustodyHandoff{
 		OrgID: admission.OrgID, HandoffID: uuid.New(), ProjectUUID: admission.ProjectUUID, EnvironmentUUID: admission.EnvironmentUUID,
 		FromRunnerUUID: legacy.Uuid, NativeTarget: *admission.NativeTarget, ActorID: admission.ActorID, Reason: "Retire the job Runner",
 	}}
+	f.assign(t, legacy, false)
+	return f
+}
+
+// assign sets the Environment's Runner and eligibility directly, as a
+// hand-over does, but without its record.
+func (f custodyHandoff) assign(t *testing.T, runner *model.Runner, eligible bool) {
+	t.Helper()
+	f.exec(t, `UPDATE envs SET runner_id=$3,native_first_eligible=$4 WHERE org_id=$1 AND uuid=$2`, runner.Id, eligible)
+}
+
+// exec runs statement with the organization and Environment as $1 and $2.
+func (f custodyHandoff) exec(t *testing.T, statement string, args ...any) {
+	t.Helper()
+	_, err := f.db.(model.Tx).ExecContext(t.Context(), statement, append([]any{f.request.OrgID, f.request.EnvironmentUUID}, args...)...)
+	require.NoError(t, err)
+}
+
+// settleJobRunnerAdmission records a Deployment the job Runner completed.
+func (f custodyHandoff) settleJobRunnerAdmission(t *testing.T) {
+	t.Helper()
+	written := f.admission
+	written.AdmissionID, written.NativeTarget = uuid.New(), nil
+	_, err := model.AuthorizeDeploymentAdmission(t.Context(), f.db, written)
+	require.NoError(t, err)
+	_, err = model.SettleDeploymentAdmission(t.Context(), f.db, written.OrgID, written.AdmissionID, written.ProjectUUID, written.EnvironmentUUID, written.RequestDigest, "succeeded")
+	require.NoError(t, err)
+}
+
+// recordPluginDispatch records a plugin Deployment dispatch of the Environment.
+func (f custodyHandoff) recordPluginDispatch(t *testing.T) model.ExternalDispatch {
+	t.Helper()
+	_, grant := nativeHistoryGrant(t, f.db, f.admission, nil)
+	dispatch := model.ExternalDispatch{OrgID: grant.OrgID, PluginID: grant.PluginID, OperationID: grant.OperationID, ActorID: f.admission.ActorID, Fence: grant.Revision,
+		Action: "external-deployment.admit", DispatchID: "job-runner", ProjectUUID: f.admission.ProjectUUID, EnvironmentUUID: f.admission.EnvironmentUUID,
+		RequestDigest: strings.Repeat("d", 64), TargetVersions: f.admission.ModuleVersions}
+	require.NoError(t, model.RecordExternalDispatch(t.Context(), f.db, dispatch))
+	return dispatch
+}
+
+// completePluginDispatch settles dispatch with a Deployment that changed the Environment.
+func (f custodyHandoff) completePluginDispatch(t *testing.T, dispatch model.ExternalDispatch) {
+	t.Helper()
+	completion := model.ExternalDispatchCompletion{DeploymentID: uuid.New(), ProjectUUID: dispatch.ProjectUUID, EnvironmentUUID: dispatch.EnvironmentUUID, RequestDigest: dispatch.RequestDigest, Status: "succeeded"}
+	require.NoError(t, model.CompleteExternalDispatch(t.Context(), f.db, dispatch.OrgID, dispatch.PluginID, dispatch.OperationID, dispatch.DispatchID, completion))
 }
 
 // handOver runs the hand-over in a transaction it commits like the API does.
@@ -83,7 +119,7 @@ func (f custodyHandoff) state(t *testing.T, environment uuid.UUID) custodyState 
 	return custodyState{Epoch: epoch, Environment: env, Handoffs: handoffs}
 }
 
-func requireHandoffRefused(t *testing.T, err error, code string) {
+func requireConflictCode(t *testing.T, err error, code string) {
 	t.Helper()
 	conflict, ok := model.IsErrConflict(err)
 	require.True(t, ok, "%v", err)
@@ -124,9 +160,9 @@ func TestEnvironmentCustodyHandoffRecordsOnceAndReplays(t *testing.T) {
 	differentIdentity.HandoffID = uuid.New()
 	for _, different := range []model.EnvironmentCustodyHandoff{differentReason, differentIdentity} {
 		_, err := f.handOver(t.Context(), different)
-		requireHandoffRefused(t, err, model.CustodyHandoffDifferent)
+		requireConflictCode(t, err, model.CustodyHandoffDifferent)
 		_, err = model.ReplayEnvironmentCustodyHandoff(t.Context(), f.db, different)
-		requireHandoffRefused(t, err, model.CustodyHandoffDifferent)
+		requireConflictCode(t, err, model.CustodyHandoffDifferent)
 	}
 	require.Equal(t, after, f.state(t, f.request.EnvironmentUUID))
 }
@@ -150,10 +186,7 @@ func TestEnvironmentCustodyHandoffRefusesEachPrecondition(t *testing.T) {
 			require.NoError(t, err)
 		}},
 		{"open plugin dispatch", model.CustodyHandoffPluginOperation, func(t *testing.T, f *custodyHandoff) {
-			_, grant := nativeHistoryGrant(t, f.db, f.admission, nil)
-			require.NoError(t, model.RecordExternalDispatch(t.Context(), f.db, model.ExternalDispatch{OrgID: grant.OrgID, PluginID: grant.PluginID, OperationID: grant.OperationID,
-				ActorID: f.admission.ActorID, Fence: grant.Revision, Action: "external-deployment.admit", DispatchID: "open", ProjectUUID: f.admission.ProjectUUID,
-				EnvironmentUUID: f.admission.EnvironmentUUID, RequestDigest: strings.Repeat("d", 64), TargetVersions: f.admission.ModuleVersions}))
+			f.recordPluginDispatch(t)
 		}},
 		{"another current Runner", model.CustodyHandoffRunnerDiffers, func(t *testing.T, f *custodyHandoff) {
 			f.request.FromRunnerUUID = f.native.Uuid
@@ -179,7 +212,7 @@ func TestEnvironmentCustodyHandoffRefusesEachPrecondition(t *testing.T) {
 			trial.arrange(t, &f)
 			before := f.state(t, f.request.EnvironmentUUID)
 			result, err := f.handOver(t.Context(), f.request)
-			requireHandoffRefused(t, err, trial.code)
+			requireConflictCode(t, err, trial.code)
 			require.Nil(t, result)
 			require.Equal(t, before, f.state(t, f.request.EnvironmentUUID))
 		})
@@ -224,4 +257,72 @@ func TestEnvironmentCustodyHandoffMigrationRefusesToDiscardRecords(t *testing.T)
 	stored, err := model.ReplayEnvironmentCustodyHandoff(t.Context(), f.db, f.request)
 	require.NoError(t, err)
 	require.NotNil(t, stored, "a refused downgrade keeps the record")
+}
+
+// Each Native check starts at the hand-over record. Without the record, the
+// same Environment made Native-first directly is refused by that check alone.
+func TestEnvironmentCustodyHandoffRestartsTheNativeChecks(t *testing.T) {
+	const historyAdvanced = "native_admission_history_advanced"
+	t.Run("custody", func(t *testing.T) {
+		f := custodyHandoffFixture(t)
+		f.settleJobRunnerAdmission(t)
+		f.assign(t, f.native, true)
+		require.ErrorContains(t, f.checkCustody(t, f.native), "custody history cannot be verified")
+		f.assign(t, f.legacy, false)
+		_, err := f.handOver(t.Context(), f.request)
+		require.NoError(t, err)
+		require.NoError(t, f.checkCustody(t, f.native))
+		sameState := nativeFirstExtraRunner(t, f.db, f.request.OrgID, "other_native", true)
+		require.ErrorContains(t, f.checkCustody(t, sameState), "custody changed", "the record anchors one registration")
+	})
+	t.Run("admission history", func(t *testing.T) {
+		f := custodyHandoffFixture(t)
+		// Job-Runner Deployments from before admission guards left state but no guard.
+		f.exec(t, `UPDATE envs SET provider_state_required=true WHERE org_id=$1 AND uuid=$2`)
+		f.assign(t, f.native, true)
+		_, err := model.AuthorizeDeploymentAdmission(t.Context(), f.db, f.admission)
+		requireConflictCode(t, err, historyAdvanced)
+		f.assign(t, f.legacy, false)
+		f.settleJobRunnerAdmission(t)
+		handoff, err := f.handOver(t.Context(), f.request)
+		require.NoError(t, err)
+		first := settleNativeAdmission(t, f.db, f.admission, "succeeded")
+		require.Equal(t, handoff.Handoff.AdmissionEpoch+1, first.Epoch)
+		unaware := f.admission
+		unaware.AdmissionID = uuid.New()
+		_, err = model.AuthorizeDeploymentAdmission(t.Context(), f.db, unaware)
+		requireConflictCode(t, err, historyAdvanced)
+	})
+	t.Run("plugin history", func(t *testing.T) {
+		f := custodyHandoffFixture(t)
+		dispatch := f.recordPluginDispatch(t)
+		f.completePluginDispatch(t, dispatch)
+		// The dispatch's effect also requires known state; clear that so only
+		// the plugin history can refuse.
+		f.exec(t, `UPDATE envs SET provider_state_required=false WHERE org_id=$1 AND uuid=$2`)
+		f.assign(t, f.native, true)
+		_, err := model.AuthorizeDeploymentAdmission(t.Context(), f.db, f.admission)
+		requireConflictCode(t, err, historyAdvanced)
+		f.assign(t, f.legacy, false)
+		_, err = f.handOver(t.Context(), f.request)
+		require.NoError(t, err)
+		first := settleNativeAdmission(t, f.db, f.admission, "succeeded")
+		dispatch.DispatchID, dispatch.RequestDigest = "after-handoff", strings.Repeat("e", 64)
+		require.NoError(t, model.RecordExternalDispatch(t.Context(), f.db, dispatch))
+		f.completePluginDispatch(t, dispatch)
+		next := f.admission
+		next.AdmissionID, next.NativeAdmissionWatermark = uuid.New(), first
+		_, err = model.AuthorizeDeploymentAdmission(t.Context(), f.db, next)
+		requireConflictCode(t, err, historyAdvanced)
+	})
+}
+
+func (f custodyHandoff) checkCustody(t *testing.T, runner *model.Runner) error {
+	t.Helper()
+	tx, err := f.db.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	env, err := f.db.GetEnvironmentByUuid(t.Context(), tx, f.request.OrgID, f.request.EnvironmentUUID, model.GetModeForUpdate)
+	require.NoError(t, err)
+	return model.CheckNativeFirstRunnerAssignment(t.Context(), tx, env, runner)
 }

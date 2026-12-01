@@ -41,29 +41,51 @@ func CheckNativeFirstRunnerAssignment(ctx context.Context, tx Tx, env *Environme
 	if runner.RunnerType != string(genclient.RunnerTypeNativeAgent) {
 		return NewErrConflict("Native-first Environment requires a Native Runner")
 	}
-	var encoded []byte
-	err := tx.QueryRowContext(ctx, `SELECT intent FROM deployment_admission_guards
-  WHERE org_id=$1 AND environment_uuid=$2 AND outcome IS DISTINCT FROM 'absent'
-  ORDER BY epoch LIMIT 1`, env.OrgId, env.Uuid).Scan(&encoded)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
+	anchor, err := nativeCustodyAnchor(ctx, tx, env)
+	if err != nil || anchor == nil {
 		return err
-	}
-	var prior DeploymentAdmission
-	if json.Unmarshal(encoded, &prior) != nil || validateDeploymentAdmission(prior) != nil || prior.NativeTarget == nil ||
-		prior.OrgID != env.OrgId || prior.ProjectUUID != env.ProjectUuid || prior.EnvironmentUUID != env.Uuid {
-		return NewErrConflict("Native-first Environment custody history cannot be verified")
 	}
 	state, err := json.Marshal(runner.StateStorageConfiguration)
 	if err != nil {
 		return err
 	}
 	kind, digest, err := genclient.StateStorageConfigurationDigest(state)
-	if err != nil || string(kind) != runner.StateStorageType || prior.NativeTarget.RunnerUUID != runner.Uuid ||
-		prior.NativeTarget.StateBackendType != string(kind) || prior.NativeTarget.StateConfigurationDigest != digest {
+	if err != nil || string(kind) != runner.StateStorageType || anchor.RunnerUUID != runner.Uuid ||
+		anchor.StateBackendType != string(kind) || anchor.StateConfigurationDigest != digest {
 		return NewErrConflict("Native-first Runner custody changed; explicit handoff is required")
 	}
 	return nil
+}
+
+// nativeCustodyAnchor is the Native target the custody chain starts with: the
+// hand-over's, else the first non-absent admission's. Nil means nothing has
+// claimed custody yet.
+func nativeCustodyAnchor(ctx context.Context, tx Tx, env *Environment) (*NativeExecutionTargetReference, error) {
+	var encoded []byte
+	err := tx.QueryRowContext(ctx, `SELECT native_target FROM environment_custody_handoffs WHERE org_id=$1 AND environment_uuid=$2`, env.OrgId, env.Uuid).Scan(&encoded)
+	if err == nil {
+		var handedOver NativeExecutionTargetReference
+		if json.Unmarshal(encoded, &handedOver) != nil {
+			return nil, NewErrConflict("Native-first Environment custody history cannot be verified")
+		}
+		return &handedOver, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	err = tx.QueryRowContext(ctx, `SELECT intent FROM deployment_admission_guards
+  WHERE org_id=$1 AND environment_uuid=$2 AND outcome IS DISTINCT FROM 'absent'
+  ORDER BY epoch LIMIT 1`, env.OrgId, env.Uuid).Scan(&encoded)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var prior DeploymentAdmission
+	if json.Unmarshal(encoded, &prior) != nil || validateDeploymentAdmission(prior) != nil || prior.NativeTarget == nil ||
+		prior.OrgID != env.OrgId || prior.ProjectUUID != env.ProjectUuid || prior.EnvironmentUUID != env.Uuid {
+		return nil, NewErrConflict("Native-first Environment custody history cannot be verified")
+	}
+	return prior.NativeTarget, nil
 }

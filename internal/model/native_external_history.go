@@ -10,11 +10,16 @@ import (
 
 // Historical representation is pure stored-evidence comparison. A released
 // grant does not revoke the past; current owned-dispatch checks run separately.
+// A hand-over supersedes the dispatches settled before it.
 func checkNativeExternalHistory(ctx context.Context, tx Tx, env *Environment, selected *NativeExecutionTargetReference) error {
 	var unrepresented bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
  SELECT 1 FROM external_operation_dispatches x
  WHERE x.org_id=$1 AND x.intent->>'environment_uuid'=$2 AND x.state='settled'
+ AND NOT EXISTS (
+  SELECT 1 FROM environment_custody_handoffs h WHERE h.org_id=x.org_id AND h.environment_uuid=$5
+  AND h.superseded_external_dispatches @> jsonb_build_array(jsonb_build_object('plugin_id',x.plugin_id,'operation_id',x.operation_id,'dispatch_id',x.dispatch_id))
+ )
  AND (
   x.completion->>'ProjectUUID'=x.intent->>'project_uuid'
   AND x.completion->>'EnvironmentUUID'=x.intent->>'environment_uuid'
