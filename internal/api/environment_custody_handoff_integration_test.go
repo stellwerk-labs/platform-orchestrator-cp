@@ -3,17 +3,31 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/pressly/goose/v3"
+	"github.com/stellwerk-labs/golib/hecho"
+	"github.com/stellwerk-labs/golib/hmessaging"
+	iamapi "github.com/stellwerk-labs/platform-orchestrator-iam/shared/genclient"
+	"github.com/stellwerk-labs/platform-orchestrator-iam/shared/userid"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 
+	"github.com/stellwerk-labs/platform-orchestrator-cp/internal/api/middleware"
 	"github.com/stellwerk-labs/platform-orchestrator-cp/internal/model"
 	"github.com/stellwerk-labs/platform-orchestrator-cp/internal/opt"
+	"github.com/stellwerk-labs/platform-orchestrator-cp/internal/ref"
+	"github.com/stellwerk-labs/platform-orchestrator-cp/shared/v3/genevents"
 )
 
 // custodyHandoff is a job-Runner Environment whose Runner rules select a
@@ -91,10 +105,7 @@ func (f custodyHandoff) handOver(ctx context.Context, request model.EnvironmentC
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	s := &Server{Database: f.db}
-	result, err := model.HandOverEnvironmentCustody(ctx, f.db, tx, request, false, func(ctx context.Context, tx model.Tx, env *model.Environment) (*model.Runner, error) {
-		return s.nativeFirstEnvironmentRunner(ctx, tx, env.OrgId, env.ProjectId, env.EnvTypeId)
-	})
+	result, err := model.HandOverEnvironmentCustody(ctx, f.db, tx, request, false, (&Server{Database: f.db}).selectNativeFirstRunner)
 	if err != nil || result.Replayed {
 		return result, err
 	}
@@ -325,4 +336,100 @@ func (f custodyHandoff) checkCustody(t *testing.T, runner *model.Runner) error {
 	env, err := f.db.GetEnvironmentByUuid(t.Context(), tx, f.request.OrgID, f.request.EnvironmentUUID, model.GetModeForUpdate)
 	require.NoError(t, err)
 	return model.CheckNativeFirstRunnerAssignment(t.Context(), tx, env, runner)
+}
+
+func TestEnvironmentCustodyHandoffAPI(t *testing.T) {
+	f := custodyHandoffFixture(t)
+	f.settleJobRunnerAdmission(t)
+	dataPlane := userid.NewServiceUserTokenId()
+	var revoked atomic.Bool
+	iam := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/platform-principals/"+dataPlane.String() {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(iamapi.PlatformPrincipal{Id: dataPlane, DisplayName: "Data Plane", Credential: iamapi.PlatformPrincipalCredentialStaticToken,
+				GeneratedAt: time.Now(), GeneratedBy: uuid.New()})
+			return
+		}
+		var body iamapi.InternalAuthorizeBody
+		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body)) {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		assert.Equal(t, f.request.ActorID, body.UserId)
+		assert.Equal(t, []iamapi.ResourcePermissionCheck{orgCheck(f.request.OrgID, PermissionRunnerWrite)}, body.Checks)
+		if revoked.Load() {
+			w.WriteHeader(http.StatusForbidden)
+		} else {
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	t.Cleanup(iam.Close)
+	client, err := iamapi.NewClientWithResponses(iam.URL)
+	require.NoError(t, err)
+	publisher := &hmessaging.RecordingPublisher{}
+	router, err := hecho.DefaultEchoServerWithValidation(&hecho.ValidatedServerConfig{AppName: "custody-handoff", Logger: zap.NewNop(), OpenAPIRawSchema: MustDecodeOpenApiSpec()})
+	require.NoError(t, err)
+	router.Use(middleware.EchoCtxMiddleware)
+	(&Server{Logger: zap.NewNop(), Database: f.db, IamClient: client, DeploymentAdmissionIdentity: dataPlane, Publisher: publisher}).MapRoutes(router)
+	put := func(caller uuid.UUID, body EnvironmentCustodyHandoffRequest) *httptest.ResponseRecorder {
+		t.Helper()
+		payload, err := json.Marshal(body)
+		require.NoError(t, err)
+		request := httptest.NewRequest(http.MethodPut, "/orgs/"+f.request.OrgID+"/environment-custody-handoffs/"+f.request.HandoffID.String(), bytes.NewReader(payload))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("From", caller.String())
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, request)
+		return response
+	}
+	body := EnvironmentCustodyHandoffRequest{ProjectUuid: f.request.ProjectUUID, EnvironmentUuid: f.request.EnvironmentUUID, FromRunnerUuid: f.request.FromRunnerUUID,
+		NativeTarget: pipelineJSON[NativeExecutionTargetReference](f.request.NativeTarget), ActorId: f.request.ActorID, Reason: f.request.Reason}
+	before := f.state(t, f.request.EnvironmentUUID)
+
+	for _, caller := range []uuid.UUID{f.request.ActorID, userid.InternalSystemUuid} {
+		requireErrorCode(t, put(caller, body), http.StatusForbidden, "deployment_admission_service_forbidden")
+	}
+	system := body
+	system.ActorId = userid.InternalSystemUuid
+	requireErrorCode(t, put(dataPlane, system), http.StatusForbidden, "plugin_actor_forbidden")
+	revoked.Store(true)
+	requireErrorCode(t, put(dataPlane, body), http.StatusForbidden, "plugin_actor_forbidden")
+	revoked.Store(false)
+	nativeFirstRules(t, f.db, f.request.OrgID, model.RunnerRule{RunnerId: f.legacy.Id})
+	requireErrorCode(t, put(dataPlane, body), http.StatusConflict, model.CustodyHandoffRulesDiffer)
+	nativeFirstRules(t, f.db, f.request.OrgID, model.RunnerRule{RunnerId: f.native.Id})
+
+	dryRun := body
+	dryRun.DryRun = ref.Ref(true)
+	preview := decode[EnvironmentCustodyHandoff](t, put(dataPlane, dryRun), http.StatusOK)
+	require.True(t, preview.DryRun)
+	require.False(t, preview.Replayed)
+	require.Nil(t, preview.AdmissionEpoch)
+	require.Equal(t, f.legacy.Id, preview.FromRunnerId)
+	require.Equal(t, before, f.state(t, f.request.EnvironmentUUID), "a dry run writes nothing")
+	require.Empty(t, publisher.Messages())
+
+	recorded := decode[EnvironmentCustodyHandoff](t, put(dataPlane, body), http.StatusCreated)
+	require.False(t, recorded.Replayed)
+	require.Equal(t, before.Epoch+1, *recorded.AdmissionEpoch)
+	require.Equal(t, body.NativeTarget, recorded.NativeTarget)
+	after := f.state(t, f.request.EnvironmentUUID)
+	require.True(t, after.Environment.NativeFirstEligible)
+	require.Equal(t, f.native.Id, after.Environment.RunnerId.Must())
+	messages := publisher.Messages()
+	require.Len(t, messages, 1)
+	require.Equal(t, string(genevents.IoPlatformOrchestratorEnvironmentUpdated), messages[0].Subject)
+
+	revoked.Store(true)
+	replayed := decode[EnvironmentCustodyHandoff](t, put(dataPlane, body), http.StatusOK)
+	require.True(t, replayed.Replayed, "confirming a hand-over needs no current actor authority")
+	require.True(t, recorded.CreatedAt.Equal(*replayed.CreatedAt))
+	recorded.Replayed, recorded.CreatedAt = true, replayed.CreatedAt
+	require.Equal(t, recorded, replayed)
+	revoked.Store(false)
+	different := body
+	different.Reason = "Another reason"
+	requireErrorCode(t, put(dataPlane, different), http.StatusConflict, model.CustodyHandoffDifferent)
+	require.Equal(t, after, f.state(t, f.request.EnvironmentUUID))
+	require.Len(t, publisher.Messages(), 1)
 }

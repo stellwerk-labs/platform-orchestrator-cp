@@ -938,6 +938,77 @@
         }
       }
     },
+    "/orgs/{orgId}/environment-custody-handoffs/{handoffId}": {
+      "put": {
+        "operationId": "handOverEnvironmentCustody",
+        "summary": "Hand an Environment over to one Native Runner on its unchanged state configuration.",
+        "description": "Restricted to the Data Plane's admission identity, like Deployment admissions; another identity is refused with 403 deployment_admission_service_forbidden. A new hand-over rechecks that actor_id holds runner_write on the organization (403 plugin_actor_forbidden, 503 authorization_unavailable when IAM cannot answer). Repeating the identical request returns the stored record with 200 and replayed true without that recheck, so the Data Plane can learn the outcome of a hand-over it could not confirm. Under the Environment admission lock Core requires, in this order: an active Environment that is not yet Native-first, no unresolved Deployment admission or plugin dispatch, from_runner_uuid as the Environment's current Runner, Runner rules that select exactly the Runner of native_target, a native_target that passes the check the next Native admission runs, and the current Runner's state configuration digest equal to the target's. The first failed precondition refuses with 409 and one of the error codes already_handed_over_differently, environment_not_active, environment_already_native_first, environment_busy, plugin_operation_open, current_runner_differs, rules_do_not_select_target, target_not_qualified or state_configuration_differs. Otherwise Core advances the Environment admission epoch, records the hand-over, assigns the target Runner, makes the Environment Native-first and emits environment.updated, all in one transaction. The Native admission checks then start at this record. An Environment has at most one hand-over and none back. With dry_run every check runs and nothing is written.",
+        "tags": [
+          "Deployment admissions"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/orgIdPathParam"
+          },
+          {
+            "name": "handoffId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnvironmentCustodyHandoffRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The stored record of an identical earlier request (replayed true), or the record a dry run would write (dry_run true).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvironmentCustodyHandoff"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "The hand-over is recorded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvironmentCustodyHandoff"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400BadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/403Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/404NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/409Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/503ServiceUnavailable"
+          }
+        }
+      }
+    },
     "/orgs/{orgId}/plugins/{pluginId}/projects/{projectUuid}/envs/{environmentUuid}/deployments/{deploymentId}/{materialKind}": {
       "get": {
         "operationId": "getPluginDeploymentMaterial",
@@ -9063,6 +9134,116 @@
               "type": "string",
               "format": "uuid"
             }
+          }
+        }
+      },
+      "EnvironmentCustodyHandoffRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "project_uuid",
+          "environment_uuid",
+          "from_runner_uuid",
+          "native_target",
+          "actor_id",
+          "reason"
+        ],
+        "properties": {
+          "project_uuid": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "environment_uuid": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "from_runner_uuid": {
+            "description": "The Environment's current Runner as the Data Plane verified it.",
+            "type": "string",
+            "format": "uuid"
+          },
+          "native_target": {
+            "$ref": "#/components/schemas/NativeExecutionTargetReference"
+          },
+          "actor_id": {
+            "description": "The user who asked for the hand-over and is its audit record.",
+            "type": "string",
+            "format": "uuid"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          },
+          "dry_run": {
+            "description": "Run every check and write nothing.",
+            "type": "boolean",
+            "default": false
+          }
+        }
+      },
+      "EnvironmentCustodyHandoff": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "handoff_id",
+          "project_uuid",
+          "environment_uuid",
+          "from_runner_id",
+          "from_runner_uuid",
+          "native_target",
+          "actor_id",
+          "reason",
+          "replayed",
+          "dry_run"
+        ],
+        "properties": {
+          "handoff_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "project_uuid": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "environment_uuid": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "from_runner_id": {
+            "type": "string"
+          },
+          "from_runner_uuid": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "native_target": {
+            "$ref": "#/components/schemas/NativeExecutionTargetReference"
+          },
+          "actor_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "admission_epoch": {
+            "description": "The Environment admission epoch the hand-over advanced to. Omitted for a dry run.",
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "created_at": {
+            "description": "Omitted for a dry run.",
+            "type": "string",
+            "format": "date-time"
+          },
+          "replayed": {
+            "description": "True when this is the stored record of an identical earlier request.",
+            "type": "boolean"
+          },
+          "dry_run": {
+            "type": "boolean"
           }
         }
       },

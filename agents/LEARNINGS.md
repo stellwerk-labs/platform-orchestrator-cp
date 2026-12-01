@@ -95,3 +95,10 @@ application timing; measure the unfiltered suite against a real database.
 ## 2026-11-25: Forward pipeline release candidate
 
 A public candidate identity is immutable even if a source gate fails before artifact publication. Correct test contracts in a forward candidate while keeping the earlier tag and its evidence.
+
+## 2026-12-01: Environment custody hand-over
+
+`TestPluginPipelineMigrationHistories` pins the latest schema version; a new
+migration must advance it. Plugin dispatches carry no admission epoch, so any
+check that must start "after" an event needs an explicit record of the
+dispatches before it.

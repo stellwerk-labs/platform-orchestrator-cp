@@ -1,0 +1,55 @@
+# Environment custody hand-over
+
+A custody hand-over moves an existing Environment from its current Runner,
+typically a job Runner, to one Native Runner registration on the same state
+configuration. Without it, the Native admission checks refuse such an
+Environment for good: they demand one unbroken Native chain since the first
+admission, and job-Runner history cannot be verified as one.
+
+## Authority
+
+`PUT /orgs/{orgId}/environment-custody-handoffs/{handoffId}` accepts only the
+Data Plane's admission identity, exactly like the
+[admission guards](environment-admission-guards.md). The Data Plane prepares
+the hand-over under its own Environment lock and then asks Core to commit it.
+Core rechecks that the acting user named in `actor_id` holds `runner_write` on
+the organization; the system user is never an acceptable actor. Repeating an
+identical request returns the stored record with `replayed: true` and without
+that recheck, so the Data Plane can always learn the outcome of a hand-over it
+could not confirm. Core's record is the truth both sides recover from.
+
+## Preconditions and refusals
+
+Core checks in one transaction, under the Environment admission lock, and
+refuses with `409` and the code of the first failed precondition:
+
+| Code | Precondition |
+| --- | --- |
+| `already_handed_over_differently` | The Environment and the hand-over ID have no other hand-over. |
+| `environment_not_active` | The Environment is active. |
+| `environment_already_native_first` | The Environment is not yet Native-first. |
+| `environment_busy` | No ordinary Deployment admission is unresolved. |
+| `plugin_operation_open` | No plugin Deployment dispatch is unresolved. |
+| `current_runner_differs` | `from_runner_uuid` is the Environment's current Runner. |
+| `rules_do_not_select_target` | The Runner rules select exactly the target Native Runner. |
+| `target_not_qualified` | `native_target` passes the check the next Native admission runs. |
+| `state_configuration_differs` | The current Runner's state configuration digest equals the target's. |
+
+With `dry_run: true` every check runs and nothing is written.
+
+## Effect
+
+Core advances the Environment admission epoch, stores the record, assigns the
+target Runner, makes the Environment Native-first and emits
+`environment.updated`. `provider_state_required` stays. The Native admission
+checks then start at the record:
+
+- custody anchors on the record's Native target, not the first admission;
+- admission history considers only admissions after the record's epoch, and
+  the first Native admission needs no known-empty state;
+- plugin history skips the dispatches that were settled at the hand-over,
+  which the record lists because dispatches carry no admission epoch.
+
+An Environment has at most one hand-over and there is no hand-back. The record
+outlives the Environment, and schema 66 refuses a downgrade while any record
+exists.

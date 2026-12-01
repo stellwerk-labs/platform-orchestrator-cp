@@ -204,3 +204,17 @@ handler or dependency change; normal hosted release qualification still applies.
 ## 2026-11-25: Forward pipeline release candidate
 
 Prepared the rc2 README entry and release note after the reviewed, signed test-only correction. The earlier rc1 note and product runtime remain unchanged. Normal hosted qualification and original-public artifact verification are required before the candidate is installable.
+
+## 2026-12-01: Environment custody hand-over (Control Plane)
+
+- Schema 66 `environment_custody_handoffs` and `HandOverEnvironmentCustody`: one
+  locked transaction checks every precondition, advances the admission epoch,
+  stores the record and makes the Environment Native-first on the target.
+- Custody, admission history and plugin history checks start at the record;
+  without one they decide exactly as before.
+- `PUT /orgs/{orgId}/environment-custody-handoffs/{handoffId}` for the Data
+  Plane's admission identity, with dry run and replay; `docs/environment-custody-handoff.md`.
+- The retirement switch of the design does not exist; not built.
+- Validated against a disposable PostgreSQL (and Vault for the Runner test):
+  model and api integration packages, unit tests, lint, `make generate`.
+See DECISIONS.md and LEARNINGS.md.

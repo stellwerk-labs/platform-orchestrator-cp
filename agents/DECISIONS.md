@@ -82,3 +82,24 @@ the measured full suite; preserve all per-test and runtime limits.
 ## 2026-11-25: Forward pipeline release candidate
 
 Preserve the previously published candidate tag and note. Advance this candidate to rc2 after the narrowly scoped integration-test correction; the application runtime is unchanged. Documentation availability corrections do not invalidate product qualification.
+
+## 2026-12-01: Environment custody hand-over in Core
+
+Core commits a hand-over the Data Plane prepared under its own Environment lock;
+Core's record is the truth both sides recover from. One record per Environment,
+no hand-back. The Native checks start at the record instead of rewriting history.
+
+- A refusal names the first failed precondition in the existing `error` code
+  envelope, like `environment_busy`, rather than introducing a blocker list.
+- The record lists the plugin dispatches settled at the hand-over: dispatches
+  carry no admission epoch, and their transaction-start timestamps cannot be
+  ordered against the hand-over's lock.
+- A replay needs no current actor authority so the Data Plane can confirm a
+  timed-out hand-over. A fresh hand-over rechecks `runner_write` with the strict
+  actor check that refuses the system user and the organization-token bypass.
+- The model takes the API's Runner rule selection as a callback inside its
+  transaction and qualifies the target with `checkNativeExecutionTarget` on the
+  Environment as the hand-over leaves it; no selection or qualification code is
+  copied.
+- `LEGACY_RUNNER_RETIREMENT_ENABLED` does not exist (`config.go:8` is the Provider
+  retirement switch). Creating a new operator switch is left for a decision.
