@@ -818,7 +818,7 @@ func LoadPluginManagerSnapshot(ctx context.Context, db Databaser) (PluginManager
 		return snapshot, err
 	}
 	for _, installation := range installations {
-		if installation.State != PluginInstallationActive && installation.State != PluginInstallationDisabled {
+		if !installation.PackageProven() {
 			continue
 		}
 		pkg, err := GetPluginPackage(ctx, tx, installation.PackageSHA256)
