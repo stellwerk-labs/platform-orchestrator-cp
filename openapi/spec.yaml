@@ -4098,14 +4098,15 @@ components:
         plugin_manifest:
           type: string
           format: byte
-          description: 'Optional. The exact bytes of that plugin manifest, base64-encoded. Core refuses them when their SHA-256 is not manifest_sha256 or they exceed 256 KiB; when schemaVersion is not 1 or pluginId and pluginVersion are not the id and version of manifest; when the entitlement mode, features or limits differ from those of manifest; and when entitlement.trust, the licence trust the package brings for its plugin, is given without mode required, is not a valid trust document of its stated trust_class, or has an issuer whose plugin_ids is not exactly [pluginId].'
+          maxLength: 349528
+          description: 'Optional and write-only. The exact bytes of that plugin manifest, base64-encoded: at most 256 KiB, so at most 349528 characters. The request body of a push is limited to 2 MiB. Core refuses them when their SHA-256 is not manifest_sha256 or they exceed 256 KiB; when schemaVersion is not 1 or pluginId and pluginVersion are not the id and version of manifest; when the entitlement mode, features or limits differ from those of manifest; and when entitlement.trust, the licence trust the package brings for its plugin, is given without mode required, is not a valid trust document of its stated trust_class, or has an issuer whose plugin_ids is not exactly [pluginId].'
         manifest:
           type: object
           description: The registration manifest of the package (identity, migration generation, capabilities, operations, UI contribution, service grants, authorization policies, entitlement declaration). Unknown fields are rejected. migration_generation is the plugin-owned schema generation the package runs on, 0 or absent while the plugin owns no schema. Each capability is declared once and in the plugin's own namespace, as an object with id (plugin.<plugin ID>.<name> with a one-segment name of lowercase letters, digits and inner hyphens, at most 255 characters in all), display_name, description, category, level (read, write or manage) and scopes (organization, project, environment); each operation is declared once and none in Core's host namespace (core., iam.); the UI route_prefix is a slash followed by lowercase segments without a trailing slash, its only spelling.
           x-go-type: json.RawMessage
     PluginPackage:
       type: object
-      required: [manifest_sha256, plugin_id, version, manifest, created_at, created_by]
+      required: [manifest_sha256, plugin_id, version, manifest, has_plugin_manifest, created_at, created_by]
       properties:
         revision: {type: integer, format: int64, description: The Plugin Manager revision this response reflects.}
         manifest_sha256: {type: string}
@@ -4114,7 +4115,7 @@ components:
         manifest:
           type: object
           x-go-type: json.RawMessage
-        plugin_manifest: {type: string, format: byte, description: 'The exact bytes of the plugin manifest registered with the package, base64-encoded. Absent for a package registered without it.'}
+        has_plugin_manifest: {type: boolean, description: 'Whether the package is registered with its plugin manifest. Core keeps the bytes and never returns them.'}
         created_at: {type: string, format: date-time}
         created_by: {type: string, format: uuid}
     PluginPackagePage:

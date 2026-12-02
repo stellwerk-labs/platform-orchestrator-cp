@@ -4724,14 +4724,14 @@ type PluginOrganizationModePut struct {
 
 // PluginPackage defines model for PluginPackage.
 type PluginPackage struct {
-	CreatedAt      time.Time          `json:"created_at"`
-	CreatedBy      openapi_types.UUID `json:"created_by"`
-	Manifest       json.RawMessage    `json:"manifest"`
-	ManifestSha256 string             `json:"manifest_sha256"`
-	PluginId       string             `json:"plugin_id"`
+	CreatedAt time.Time          `json:"created_at"`
+	CreatedBy openapi_types.UUID `json:"created_by"`
 
-	// PluginManifest The exact bytes of the plugin manifest registered with the package, base64-encoded. Absent for a package registered without it.
-	PluginManifest *[]byte `json:"plugin_manifest,omitempty"`
+	// HasPluginManifest Whether the package is registered with its plugin manifest. Core keeps the bytes and never returns them.
+	HasPluginManifest bool            `json:"has_plugin_manifest"`
+	Manifest          json.RawMessage `json:"manifest"`
+	ManifestSha256    string          `json:"manifest_sha256"`
+	PluginId          string          `json:"plugin_id"`
 
 	// Revision The Plugin Manager revision this response reflects.
 	Revision *int64 `json:"revision,omitempty"`
@@ -4754,7 +4754,7 @@ type PluginPackagePush struct {
 	// ManifestSha256 SHA-256 of the plugin manifest (plugin-manifest.json) the plugin runtime verifies.
 	ManifestSha256 string `json:"manifest_sha256"`
 
-	// PluginManifest Optional. The exact bytes of that plugin manifest, base64-encoded. Core refuses them when their SHA-256 is not manifest_sha256 or they exceed 256 KiB; when schemaVersion is not 1 or pluginId and pluginVersion are not the id and version of manifest; when the entitlement mode, features or limits differ from those of manifest; and when entitlement.trust, the licence trust the package brings for its plugin, is given without mode required, is not a valid trust document of its stated trust_class, or has an issuer whose plugin_ids is not exactly [pluginId].
+	// PluginManifest Optional and write-only. The exact bytes of that plugin manifest, base64-encoded: at most 256 KiB, so at most 349528 characters. The request body of a push is limited to 2 MiB. Core refuses them when their SHA-256 is not manifest_sha256 or they exceed 256 KiB; when schemaVersion is not 1 or pluginId and pluginVersion are not the id and version of manifest; when the entitlement mode, features or limits differ from those of manifest; and when entitlement.trust, the licence trust the package brings for its plugin, is given without mode required, is not a valid trust document of its stated trust_class, or has an issuer whose plugin_ids is not exactly [pluginId].
 	PluginManifest *[]byte `json:"plugin_manifest,omitempty"`
 	Reason         string  `json:"reason"`
 }

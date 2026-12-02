@@ -5,10 +5,12 @@ package api
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -301,43 +303,73 @@ func TestPluginManagerOperatorAPIInstallsWithoutRestart(t *testing.T) {
 	require.Contains(t, string(last.After), `"state":"disabled"`)
 }
 
-// A package registers with the exact bytes of its plugin manifest, which
-// every read returns. Pushing them again changes nothing; pushing them for a
-// package registered without them attaches them, because bytes of the
+// A package registers with the exact bytes of its plugin manifest. Core
+// keeps them write-only: the push and list responses and the audit say only
+// whether a package has one. Pushing them again changes nothing; pushing them
+// for a package registered without them attaches them, because bytes of the
 // package digest are the package's own.
 func TestPackagePushStoresThePluginManifest(t *testing.T) {
 	db, _ := pluginDeploymentBoundaryDatabase(t)
 	iam := operatorIAM(t)
 	api := newOperatorAPI(t, pluginManagerServer(t, db, iam), iam)
-	push := func(status int, version string, pluginManifest *[]byte) PluginPackage {
+	push := func(version string, pluginManifest *[]byte) *httptest.ResponseRecorder {
 		t.Helper()
 		bytes := []byte(`{"schemaVersion":1,"pluginId":"dev.example.other","pluginVersion":"` + version + `"}`)
-		return decode[PluginPackage](t, api.call(pluginOperator, http.MethodPost, "/plugin-packages", uuid.NewString(), PluginPackagePush{
+		return api.call(pluginOperator, http.MethodPost, "/plugin-packages", uuid.NewString(), PluginPackagePush{
 			ExpectedRevision: api.revision(), Reason: "Register the package", ManifestSha256: sha256Hex(bytes), PluginManifest: pluginManifest,
-			Manifest: json.RawMessage(`{"id":"dev.example.other","display_name":"Other","version":"` + version + `"}`)}), status)
+			Manifest: json.RawMessage(`{"id":"dev.example.other","display_name":"Other","version":"` + version + `"}`)})
 	}
-	unattached := push(http.StatusCreated, "1.0.0", nil)
-	require.Nil(t, unattached.PluginManifest)
+	unattached := decode[PluginPackage](t, push("1.0.0", nil), http.StatusCreated)
+	require.False(t, unattached.HasPluginManifest)
 	second := []byte(`{"schemaVersion":1,"pluginId":"dev.example.other","pluginVersion":"1.1.0"}`)
-	created := push(http.StatusCreated, "1.1.0", &second)
-	require.Equal(t, second, *created.PluginManifest)
-	again := push(http.StatusCreated, "1.1.0", &second)
+	response := push("1.1.0", &second)
+	created := decode[PluginPackage](t, response, http.StatusCreated)
+	require.True(t, created.HasPluginManifest)
+	require.NotContains(t, response.Body.String(), `"plugin_manifest"`, "the bytes are write-only")
+	again := decode[PluginPackage](t, push("1.1.0", &second), http.StatusCreated)
 	require.Equal(t, *created.Revision, *again.Revision, "the same package and plugin manifest change nothing")
-	require.Equal(t, second, *again.PluginManifest)
 
 	first := []byte(`{"schemaVersion":1,"pluginId":"dev.example.other","pluginVersion":"1.0.0"}`)
-	attached := push(http.StatusCreated, "1.0.0", &first)
+	attached := decode[PluginPackage](t, push("1.0.0", &first), http.StatusCreated)
 	require.Equal(t, *again.Revision+1, *attached.Revision)
-	require.Equal(t, first, *attached.PluginManifest)
-	require.Equal(t, "plugin_package.push", api.lastAudit().Action)
-	page := decode[PluginPackagePage](t, api.call(pluginOperator, http.MethodGet, "/plugin-packages", "", nil), http.StatusOK)
+	require.True(t, attached.HasPluginManifest)
+	audit := api.lastAudit()
+	require.Equal(t, "plugin_package.push", audit.Action)
+	require.Contains(t, string(audit.Before), `"has_plugin_manifest":false`)
+	require.Contains(t, string(audit.After), `"has_plugin_manifest":true`)
+	require.NotContains(t, string(audit.After), base64.StdEncoding.EncodeToString(first))
+	list := api.call(pluginOperator, http.MethodGet, "/plugin-packages", "", nil)
+	page := decode[PluginPackagePage](t, list, http.StatusOK)
 	require.Len(t, page.Items, 2)
-	require.Equal(t, [][]byte{first, second}, [][]byte{*page.Items[0].PluginManifest, *page.Items[1].PluginManifest})
+	require.True(t, page.Items[0].HasPluginManifest)
+	require.True(t, page.Items[1].HasPluginManifest)
+	require.NotContains(t, list.Body.String(), `"plugin_manifest"`)
 
 	foreign := []byte(`{"schemaVersion":1,"pluginId":"dev.example.other","pluginVersion":"1.2.0"}`)
 	requireErrorCode(t, api.call(pluginOperator, http.MethodPost, "/plugin-packages", uuid.NewString(), PluginPackagePush{
 		ExpectedRevision: api.revision(), Reason: "Register the package", ManifestSha256: sha256Hex(first), PluginManifest: &foreign,
 		Manifest: json.RawMessage(`{"id":"dev.example.other","display_name":"Other","version":"1.2.0"}`)}), http.StatusBadRequest, "plugin_package_manifest_invalid")
+}
+
+// A push's size is bounded before Core decodes it: the body at 2 MiB before
+// any JSON decoding, the base64 plugin manifest at the length of 256 KiB
+// before it is decoded.
+func TestPackagePushSizeIsBoundedBeforeDecoding(t *testing.T) {
+	db, _ := pluginDeploymentBoundaryDatabase(t)
+	iam := operatorIAM(t)
+	api := newOperatorAPI(t, pluginManagerServer(t, db, iam), iam)
+	push := func(displayName string, pluginManifest []byte) *httptest.ResponseRecorder {
+		t.Helper()
+		return api.call(pluginOperator, http.MethodPost, "/plugin-packages", uuid.NewString(), PluginPackagePush{
+			ExpectedRevision: api.revision(), Reason: "Register the package", ManifestSha256: sha256Hex(pluginManifest), PluginManifest: &pluginManifest,
+			Manifest: json.RawMessage(`{"id":"dev.example.other","display_name":"` + displayName + `","version":"1.0.0"}`)})
+	}
+	require.Equal(t, http.StatusRequestEntityTooLarge, push(strings.Repeat("x", 2<<20), []byte(`{}`)).Code)
+	// Base64 rounds up to whole groups of 3 bytes, so the encoded bound admits
+	// up to 2 bytes more; the handler checks the exact size after decoding.
+	oversized := push("Other", bytes.Repeat([]byte(" "), plugins.MaxPluginManifestBytes+3))
+	require.Equal(t, http.StatusBadRequest, oversized.Code)
+	require.NotContains(t, oversized.Body.String(), "plugin_package_manifest_invalid", "the request validator refuses it before the handler decodes it")
 }
 
 // Once a package of a plugin is registered with its plugin manifest, the

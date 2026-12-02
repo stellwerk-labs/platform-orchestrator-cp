@@ -62,6 +62,12 @@ func (s *Server) MapRoutes(e *echo.Echo) {
 		adaptStrictMiddleware(hecho.AuthMiddleware(string(UserIdHeaderScopes))),
 		adaptStrictMiddleware(token.StrictEncryptionMiddleware()),
 	})
+	// A package push carries a registration manifest of at most 1 MiB and a
+	// base64-encoded plugin manifest of at most 256 KiB; larger bodies are
+	// refused before the request validator decodes them.
+	e.Pre(echomiddleware.BodyLimitWithConfig(echomiddleware.BodyLimitConfig{Limit: "2M", Skipper: func(c echo.Context) bool {
+		return c.Request().Method != http.MethodPost || c.Request().URL.Path != "/plugin-packages"
+	}}))
 	RegisterHandlers(e, apiHandler)
 	s.registerPipelineRoutes(e)
 	e.GET("/plugins/:pluginId/maintenance", s.getPluginMaintenance, echomiddleware.ContextTimeout(30*time.Second))

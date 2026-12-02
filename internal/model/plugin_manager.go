@@ -66,10 +66,12 @@ type PluginPackage struct {
 	Version        string          `json:"version"`
 	Manifest       json.RawMessage `json:"manifest"`
 	// PluginManifest is the plugin manifest whose SHA-256 is ManifestSHA256,
-	// nil for a package registered without it.
-	PluginManifest []byte    `json:"plugin_manifest,omitempty"`
-	CreatedAt      time.Time `json:"created_at"`
-	CreatedBy      uuid.UUID `json:"created_by"`
+	// nil for a package registered without it. It is write-only: responses
+	// and the audit show only HasPluginManifest.
+	PluginManifest    []byte    `json:"-"`
+	HasPluginManifest bool      `json:"has_plugin_manifest"`
+	CreatedAt         time.Time `json:"created_at"`
+	CreatedBy         uuid.UUID `json:"created_by"`
 }
 
 // PluginInstallation is the operator record of one installed plugin.
@@ -359,7 +361,7 @@ func scanPluginPackage(row interface{ Scan(...any) error }) (PluginPackage, erro
 	var item PluginPackage
 	var manifest []byte
 	err := row.Scan(&item.ManifestSHA256, &item.PluginID, &item.Version, &manifest, &item.PluginManifest, &item.CreatedAt, &item.CreatedBy)
-	item.Manifest = manifest
+	item.Manifest, item.HasPluginManifest = manifest, item.PluginManifest != nil
 	return item, err
 }
 
