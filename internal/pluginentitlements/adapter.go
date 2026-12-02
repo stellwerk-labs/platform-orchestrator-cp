@@ -84,6 +84,17 @@ func New(db model.Databaser, mode entitlements.TrustClass, trustPath string, clo
 	return a, diagnostics, nil
 }
 
+// trustFor returns the trust a plugin's licences are verified against: the
+// trust its served package brings, otherwise the operator's trust file. The
+// two are never combined, and a package trust of another class than Core's
+// mode verifies no grant.
+func (a *Adapter) trustFor(packageTrust *entitlements.TrustStore) entitlements.TrustStore {
+	if packageTrust != nil {
+		return *packageTrust
+	}
+	return a.trust
+}
+
 func loadTrust(path string, mode entitlements.TrustClass) (entitlements.TrustStore, error) {
 	raw, err := readRegularFile(path, entitlements.MaxTrustJSONBytes)
 	if err != nil {
@@ -120,7 +131,11 @@ func (a *Adapter) ImportBundle(ctx context.Context, tx model.Tx, raw []byte, imp
 		result.Diagnostics = append(result.Diagnostics, Diagnostic{DiagnosticBundleRejected, "the entitlement adapter is unavailable"})
 		return result, nil
 	}
-	if len(a.trust.Issuers) == 0 {
+	installed, err := a.installedTrust(ctx, tx)
+	if err != nil {
+		return result, err
+	}
+	if len(a.trust.Issuers) == 0 && !installed.brought {
 		result.Diagnostics = append(result.Diagnostics, Diagnostic{DiagnosticBundleRejected, "the bundle was not imported because no issuer trust is configured"})
 		return result, nil
 	}
@@ -128,12 +143,6 @@ func (a *Adapter) ImportBundle(ctx context.Context, tx model.Tx, raw []byte, imp
 	if err != nil {
 		result.Diagnostics = append(result.Diagnostics, Diagnostic{DiagnosticBundleRejected, err.Error()})
 		return result, nil
-	}
-	var installed installedTrust
-	if len(bundle.Grants)+len(bundle.Revocations) > 0 {
-		if installed, err = a.installedTrust(ctx, tx); err != nil {
-			return result, err
-		}
 	}
 	grants, snapshots, rejected := verifyBundle(bundle, a.mode, installed, a.now().UTC())
 	result.Diagnostics = append(result.Diagnostics, rejected...)
@@ -289,10 +298,11 @@ func matchGrant(encoded []byte, mode entitlements.TrustClass, installed installe
 // installedTrust is what a bundle is verified against: the candidate
 // bindings of the installations and the trust the licences of each plugin
 // with an installation that is not purged are verified against, keyed by
-// plugin ID.
+// plugin ID. brought tells whether any of them is the trust of its package.
 type installedTrust struct {
 	bindings []entitlements.Binding
 	trust    map[string]entitlements.TrustStore
+	brought  bool
 }
 
 // installedTrust returns the trust of every plugin with an installation that
@@ -311,13 +321,18 @@ func (a *Adapter) installedTrust(ctx context.Context, tx model.Tx) (installedTru
 		if installation.State == model.PluginInstallationPurged {
 			continue
 		}
-		installed.trust[installation.PluginID] = a.trust
-		if installation.State == model.PluginInstallationUninstalled {
-			continue
-		}
 		pkg, err := model.GetPluginPackage(ctx, tx, installation.PackageSHA256)
 		if err != nil {
 			return installedTrust{}, err
+		}
+		packageTrust, err := plugins.LicenceTrust(pkg.PluginManifest)
+		if err != nil {
+			return installedTrust{}, fmt.Errorf("parse installed package licence trust: %w", err)
+		}
+		installed.trust[installation.PluginID] = a.trustFor(packageTrust)
+		installed.brought = installed.brought || packageTrust != nil
+		if installation.State == model.PluginInstallationUninstalled {
+			continue
 		}
 		manifest, err := plugins.DecodeManifest(pkg.Manifest)
 		if err != nil {
@@ -367,11 +382,12 @@ func (a *Adapter) binding(ctx context.Context, db model.Databaser, tx model.Tx, 
 // GrantStatuses returns the current grant of every binding of the
 // installation with its state under current trust, keyed by organization ID,
 // the installation-wide grant under "". declared are the features of the
-// served package.
-func (a *Adapter) GrantStatuses(ctx context.Context, tx model.Tx, installation uuid.UUID, plugin string, declared []string) (map[string]model.PluginEntitlementGrantStatus, error) {
+// served package and packageTrust the licence trust it brings, nil for none.
+func (a *Adapter) GrantStatuses(ctx context.Context, tx model.Tx, installation uuid.UUID, plugin string, declared []string, packageTrust *entitlements.TrustStore) (map[string]model.PluginEntitlementGrantStatus, error) {
+	trust := a.trustFor(packageTrust)
 	return model.PluginEntitlementGrantStatuses(ctx, tx, installation, plugin, a.now(), func(raw []byte, binding entitlements.Binding, now time.Time) (entitlements.Grant, error) {
 		binding.DeclaredFeatures = declared
-		return entitlements.VerifyGrant(raw, a.trust, a.mode, binding, now)
+		return entitlements.VerifyGrant(raw, trust, a.mode, binding, now)
 	})
 }
 
@@ -409,7 +425,7 @@ func (a *Adapter) ResolveEntitlement(ctx context.Context, org string, item plugi
 	}
 	access := baseAccess(state)
 	now := a.now().UTC()
-	verify := a.verifier(binding, a.trust)
+	verify := a.verifier(binding, a.trustFor(item.LicenceTrust))
 	for _, feature := range binding.DeclaredFeatures {
 		decision, err := model.DecidePluginEntitlementTx(ctx, a.db, tx, binding, feature, access, now, verify)
 		if err != nil {
@@ -463,7 +479,7 @@ func (a *Adapter) Guard(ctx context.Context, db model.Databaser, tx model.Tx, or
 	}
 	access := baseAccess(state)
 	now := a.now().UTC()
-	verify := a.verifier(binding, a.trust)
+	verify := a.verifier(binding, a.trustFor(item.LicenceTrust))
 	decision, err := model.DecidePluginEntitlementTx(ctx, db, tx, binding, feature, access, now, verify)
 	if err != nil {
 		return err

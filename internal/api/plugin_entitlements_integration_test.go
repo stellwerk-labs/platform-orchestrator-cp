@@ -20,7 +20,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fxamacker/cbor/v2"
 	"github.com/google/uuid"
 	"github.com/stellwerk-labs/golib/herrors"
 	"github.com/stellwerk-labs/platform-orchestrator-cp/internal/entitlements"
@@ -101,15 +100,8 @@ func newUnimportedPluginEntitlementAPIFixtureWithManifest(t *testing.T, configur
 	keyDER, err := x509.MarshalPKIXPublicKey(public)
 	require.NoError(t, err)
 	manifestDigest := sha256.Sum256([]byte("verified package manifest"))
-	item := plugins.Installation{
-		ID: "dev.example.workflow", ManifestSHA256: hex.EncodeToString(manifestDigest[:]),
-		DisplayName: "Workflow", Version: "1.0.0", Backend: "https://workflow.example.test",
-		Organizations: map[string]plugins.AvailabilityState{"acme": plugins.StateAvailable},
-		Entitlement:   &plugins.EntitlementDeclaration{Mode: "required", Features: []string{"feature-a"}, Limits: []string{}},
-		ServiceUserID: userid.NewServiceUserTokenId().String(), AdmissionCheckerID: userid.NewServiceUserTokenId().String(),
-		ServiceGrants: []plugins.ServiceGrant{{Action: "effect.commit", RequiredFeature: "feature-a", Permission: "plugin.dev.example.workflow.control", Scope: "organization"}},
-		Operations:    []plugins.Operation{{ID: "effect", Method: "POST", Path: "/orgs/{orgId}/effects", Mutating: true, RequiredFeature: "feature-a", ServiceActions: []string{"effect.commit"}}},
-	}
+	item := licensedWorkflow()
+	item.ManifestSHA256 = hex.EncodeToString(manifestDigest[:])
 	if configure != nil {
 		configure(&item)
 	}
@@ -144,19 +136,22 @@ func newUnimportedPluginEntitlementAPIFixtureWithManifest(t *testing.T, configur
 	return f
 }
 
+// licensedWorkflow is the workflow plugin, licensed for feature-a, enabled
+// for acme, with the service action effect.commit.
+func licensedWorkflow() plugins.Installation {
+	return plugins.Installation{
+		ID: "dev.example.workflow", DisplayName: "Workflow", Version: "1.0.0", Backend: "https://workflow.example.test",
+		Organizations: map[string]plugins.AvailabilityState{"acme": plugins.StateAvailable},
+		Entitlement:   &plugins.EntitlementDeclaration{Mode: "required", Features: []string{"feature-a"}, Limits: []string{}},
+		ServiceUserID: userid.NewServiceUserTokenId().String(), AdmissionCheckerID: userid.NewServiceUserTokenId().String(),
+		ServiceGrants: []plugins.ServiceGrant{{Action: "effect.commit", RequiredFeature: "feature-a", Permission: "plugin.dev.example.workflow.control", Scope: "organization"}},
+		Operations:    []plugins.Operation{{ID: "effect", Method: "POST", Path: "/orgs/{orgId}/effects", Mutating: true, RequiredFeature: "feature-a", ServiceActions: []string{"effect.commit"}}},
+	}
+}
+
 func (f *pluginEntitlementAPIFixture) sign(t *testing.T, claims map[uint64]any) []byte {
 	t.Helper()
-	mode, err := cbor.CoreDetEncOptions().EncMode()
-	require.NoError(t, err)
-	protected, err := mode.Marshal(map[int]any{1: -8, 4: []byte("development-key")})
-	require.NoError(t, err)
-	payload, err := mode.Marshal(claims)
-	require.NoError(t, err)
-	toSign, err := mode.Marshal([]any{"Signature1", protected, []byte{}, payload})
-	require.NoError(t, err)
-	raw, err := mode.Marshal(cbor.Tag{Number: 18, Content: []any{protected, map[int]any{}, payload, ed25519.Sign(f.private, toSign)}})
-	require.NoError(t, err)
-	return raw
+	return licenceKey{kid: "development-key", private: f.private}.sign(t, claims)
 }
 
 func (f *pluginEntitlementAPIFixture) signGrant(t *testing.T, issuance uuid.UUID, sequence, expires, grace int64) entitlements.Grant {

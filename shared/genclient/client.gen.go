@@ -1003,6 +1003,24 @@ func (e PluginInstallationDiagnosticCode) Valid() bool {
 	}
 }
 
+// Defines values for PluginInstallationEntitlementTrustSource.
+const (
+	PluginInstallationEntitlementTrustSourceOperatorFile PluginInstallationEntitlementTrustSource = "operator_file"
+	PluginInstallationEntitlementTrustSourcePackage      PluginInstallationEntitlementTrustSource = "package"
+)
+
+// Valid indicates whether the value is a known member of the PluginInstallationEntitlementTrustSource enum.
+func (e PluginInstallationEntitlementTrustSource) Valid() bool {
+	switch e {
+	case PluginInstallationEntitlementTrustSourceOperatorFile:
+		return true
+	case PluginInstallationEntitlementTrustSourcePackage:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PluginModuleOperationReceiptState.
 const (
 	PluginModuleOperationReceiptStateActive   PluginModuleOperationReceiptState = "active"
@@ -4501,7 +4519,13 @@ type PluginInstallationEntitlement struct {
 
 	// InstallationGrant An imported grant as an operator sees it. Core decides with the grant that covers an organization; plugins see only the non-secret feature projection.
 	InstallationGrant *PluginEntitlementGrant `json:"installation_grant,omitempty"`
+
+	// TrustSource The trust Core verifies the installation's licences against: package while the served package's manifest brings licence trust, which then replaces the operator's trust file for this plugin, operator_file otherwise. A package trust of another class than Core's entitlement mode verifies no grant; they show untrusted.
+	TrustSource PluginInstallationEntitlementTrustSource `json:"trust_source"`
 }
+
+// PluginInstallationEntitlementTrustSource The trust Core verifies the installation's licences against: package while the served package's manifest brings licence trust, which then replaces the operator's trust file for this plugin, operator_file otherwise. A package trust of another class than Core's entitlement mode verifies no grant; they show untrusted.
+type PluginInstallationEntitlementTrustSource string
 
 // PluginInstallationIdentity defines model for PluginInstallationIdentity.
 type PluginInstallationIdentity struct {

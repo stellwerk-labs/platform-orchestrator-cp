@@ -59,9 +59,21 @@ type Installation struct {
 	Revision    int64                    `json:"revision"`
 }
 
+// Trust sources of an installation's licences.
+const (
+	// TrustSourcePackage: the served package brings the licence trust of its
+	// plugin, which replaces the operator's trust file.
+	TrustSourcePackage = "package"
+	// TrustSourceOperatorFile: the operator's trust file.
+	TrustSourceOperatorFile = "operator_file"
+)
+
 // InstallationEntitlement is the licence of an installation. Each enablement
 // shows the grant that covers its organization.
 type InstallationEntitlement struct {
+	// TrustSource names the trust the installation's licences are verified
+	// against.
+	TrustSource string `json:"trust_source"`
 	// InstallationGrant is the current installation-wide grant, absent
 	// without one.
 	InstallationGrant *model.PluginEntitlementGrantStatus `json:"installation_grant,omitempty"`
@@ -212,18 +224,29 @@ func (m *Manager) describe(ctx context.Context, tx model.Tx, installation model.
 // enabled organizations its limit counts, and on each enablement the grant
 // that covers its organization, its own or else the installation-wide one.
 func (m *Manager) describeEntitlement(ctx context.Context, tx model.Tx, result *Installation) error {
-	manifest, err := m.packageManifest(ctx, tx, result.PackageSHA256)
+	pkg, err := model.GetPluginPackage(ctx, tx, result.PackageSHA256)
+	if err != nil {
+		return err
+	}
+	manifest, err := plugins.DecodeManifest(pkg.Manifest)
 	if err != nil {
 		return err
 	}
 	if manifest.Entitlement == nil || manifest.Entitlement.Mode != plugins.EntitlementRequired {
 		return nil
 	}
-	grants, err := m.entitlements.GrantStatuses(ctx, tx, result.InstallationID, result.PluginID, manifest.Entitlement.Features)
+	packageTrust, err := plugins.LicenceTrust(pkg.PluginManifest)
 	if err != nil {
 		return err
 	}
-	result.Entitlement = &InstallationEntitlement{EnabledOrganizations: enabledOrganizations(result.Organizations)}
+	grants, err := m.entitlements.GrantStatuses(ctx, tx, result.InstallationID, result.PluginID, manifest.Entitlement.Features, packageTrust)
+	if err != nil {
+		return err
+	}
+	result.Entitlement = &InstallationEntitlement{TrustSource: TrustSourceOperatorFile, EnabledOrganizations: enabledOrganizations(result.Organizations)}
+	if packageTrust != nil {
+		result.Entitlement.TrustSource = TrustSourcePackage
+	}
 	if grant, found := grants[""]; found {
 		result.Entitlement.InstallationGrant = &grant
 	}

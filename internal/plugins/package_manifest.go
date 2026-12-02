@@ -63,6 +63,19 @@ func ValidatePackageManifest(raw []byte, digest string, registration Manifest) e
 	return err
 }
 
+// LicenceTrust returns the licence trust a registered package manifest
+// brings, nil without a package manifest or without trust in it.
+func LicenceTrust(raw []byte) (*entitlements.TrustStore, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	manifest, err := decodePackageManifest(raw)
+	if err != nil {
+		return nil, err
+	}
+	return manifest.licenceTrust()
+}
+
 func decodePackageManifest(raw []byte) (packageManifest, error) {
 	var manifest packageManifest
 	if err := json.Unmarshal(raw, &manifest); err != nil {

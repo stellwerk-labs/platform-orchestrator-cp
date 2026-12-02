@@ -4295,8 +4295,13 @@ components:
     PluginInstallationEntitlement:
       type: object
       description: Only when the served package requires a licence. Each enablement shows the grant that covers its organization.
-      required: [enabled_organizations]
+      required: [trust_source, enabled_organizations]
       properties:
+        trust_source:
+          type: string
+          enum: [package, operator_file]
+          x-enum-varnames: [PluginInstallationEntitlementTrustSourcePackage, PluginInstallationEntitlementTrustSourceOperatorFile]
+          description: "The trust Core verifies the installation's licences against: package while the served package's manifest brings licence trust, which then replaces the operator's trust file for this plugin, operator_file otherwise. A package trust of another class than Core's entitlement mode verifies no grant; they show untrusted."
         installation_grant: {$ref: '#/components/schemas/PluginEntitlementGrant'}
         enabled_organizations: {type: integer, minimum: 0, description: "The enabled enablements of the installation, which the installation-wide grant's organization_limit caps."}
     PluginEntitlementGrant:
