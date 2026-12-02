@@ -20,9 +20,12 @@ import (
 	"github.com/stellwerk-labs/platform-orchestrator-cp/internal/model"
 )
 
+// After the switch the Data Plane refuses Deployments on job Runners; Core
+// refuses to create new ones or to assign one to an Environment without a
+// Runner, which the Data Plane asks for on its first deploy.
 func TestRetiredJobRunnersCannotBeRegisteredOrAssigned(t *testing.T) {
 	f := custodyHandoffFixture(t)
-	router := finalDeletionRouter(t, f.db)
+	router := nativeFirstRouter(t, f.db, &hmessaging.RecordingPublisher{})
 	register := func(id string, configuration map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
 		body, err := json.Marshal(map[string]any{"id": id, "runner_configuration": configuration, "state_storage_configuration": map[string]any{"type": "s3", "bucket": "owned-states"}})
@@ -30,12 +33,13 @@ func TestRetiredJobRunnersCannotBeRegisteredOrAssigned(t *testing.T) {
 		return nativeFirstRequest(router, http.MethodPost, "/orgs/"+f.request.OrgID+"/runners", body)
 	}
 	job := map[string]any{"type": "kubernetes-agent", "key": nativeAgentTestConfiguration(t)["key"], "job": map[string]any{"namespace": "runner", "service_account": "runner"}}
-	refresh := func() *httptest.ResponseRecorder {
-		return nativeFirstRequest(router, http.MethodPost, "/orgs/"+f.request.OrgID+"/projects/project/envs/development/actions/refresh_runner", nil)
-	}
 	nativeFirstRules(t, f.db, f.request.OrgID, model.RunnerRule{RunnerId: f.legacy.Id})
+	envs := "/orgs/" + f.request.OrgID + "/projects/project/envs"
+	created := decode[Environment](t, nativeFirstRequest(router, http.MethodPost, envs, []byte(`{"id":"runnerless","env_type_id":"development"}`)), http.StatusCreated)
+	require.Nil(t, created.RunnerId)
+	refresh := envs + "/runnerless/actions/refresh_runner"
 	require.Equal(t, http.StatusCreated, register("before_retirement", job).Code)
-	require.Equal(t, http.StatusOK, refresh().Code)
+	require.Equal(t, RefreshRunnerActionResult{RunnerId: f.legacy.Id}, decode[RefreshRunnerActionResult](t, nativeFirstRequest(router, http.MethodPost, refresh+"?dry_run=true", nil), http.StatusOK))
 
 	require.NoError(t, model.ApplyInstallationMaintenance(t.Context(), f.db, model.InstallationMaintenance{Revision: 1, JobRunnersRetired: true}))
 	requireErrorCode(t, register("after_retirement", job), http.StatusConflict, model.JobRunnerRetired)
@@ -43,9 +47,10 @@ func TestRetiredJobRunnersCannotBeRegisteredOrAssigned(t *testing.T) {
 	_, missing := model.IsErrNotFound(err)
 	require.True(t, missing)
 	require.Equal(t, http.StatusCreated, register("native_after_retirement", nativeAgentTestConfiguration(t)).Code)
-	before := f.state(t)
-	requireErrorCode(t, refresh(), http.StatusConflict, model.JobRunnerRetired)
-	require.Equal(t, before, f.state(t))
+	requireErrorCode(t, nativeFirstRequest(router, http.MethodPost, refresh, nil), http.StatusConflict, model.JobRunnerRetired)
+	env, err := f.db.GetEnvironment(t.Context(), nil, f.request.OrgID, "project", "runnerless", model.GetModeDefault)
+	require.NoError(t, err)
+	require.False(t, env.RunnerId.IsSet())
 }
 
 func TestJobRunnerRetirementPreview(t *testing.T) {
