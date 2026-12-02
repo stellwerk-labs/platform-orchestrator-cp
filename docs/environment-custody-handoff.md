@@ -53,3 +53,24 @@ checks then start at the record:
 An Environment has at most one hand-over and there is no hand-back. The record
 outlives the Environment, and schema 66 refuses a downgrade while any record
 exists.
+
+## Refreshing the Runner
+
+`POST /orgs/{orgId}/projects/{projectId}/envs/{envId}/actions/refresh_runner`
+assigns the Runner the rules select. The Data Plane calls it when an
+Environment without a Runner deploys. For an Environment that is not
+Native-first and whose rules select a Native Runner, it does not:
+
+- An Environment that has a Runner keeps it, and the refresh answers `409`
+  with the hand-over command (`octl environments hand-over-runner`). Assigned
+  the agent without a hand-over, the Environment could neither deploy nor be
+  handed over.
+- An Environment that never had a Runner adopts the Native Runner: it becomes
+  Native-first on it as if it were created now, and its provider state counts
+  as known empty. The Data Plane compiles a Deployment only after the
+  Environment has a Runner, and no writer removes one, so nothing can have run
+  there. Should Core hold a non-absent admission for it all the same, the
+  adoption is refused.
+
+`?dry_run=true` answers the same without writing. Rules that tie a job Runner
+and a Native Runner at the same specificity are ambiguous and refused.

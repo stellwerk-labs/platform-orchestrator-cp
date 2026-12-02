@@ -649,7 +649,7 @@ func (s *Server) UpdateRunnerInAnEnvironment(ctx context.Context, request Update
 		return nil, err
 	}
 
-	refreshedRunnerId, err := s.environmentRunner(ctx, tx, env)
+	refreshedRunnerId, adopt, err := s.environmentRunner(ctx, tx, env)
 	if conflict, ok := model.IsErrConflict(err); ok {
 		return UpdateRunnerInAnEnvironment409JSONResponse{N409ConflictJSONResponse: Generate409FromModelErr(conflict)}, nil
 	} else if err != nil {
@@ -660,9 +660,14 @@ func (s *Server) UpdateRunnerInAnEnvironment(ctx context.Context, request Update
 		return UpdateRunnerInAnEnvironment200JSONResponse{RunnerId: refreshedRunnerId, Updated: false}, nil
 	}
 
-	if _, err := s.Database.UpdateEnvironment(ctx, tx, request.OrgId, request.ProjectId, request.EnvId, &model.EnvironmentPatch{
-		RunnerId: opt.Of(refreshedRunnerId), UpdatedAt: time.Now().UTC(),
-	}); err != nil {
+	if adopt {
+		err = model.AdoptNativeRunner(ctx, tx, env, refreshedRunnerId)
+	} else {
+		_, err = s.Database.UpdateEnvironment(ctx, tx, request.OrgId, request.ProjectId, request.EnvId, &model.EnvironmentPatch{
+			RunnerId: opt.Of(refreshedRunnerId), UpdatedAt: time.Now().UTC(),
+		})
+	}
+	if err != nil {
 		return nil, errors.Wrapf(err, "failed to refresh runner for environment %s/%s", request.ProjectId, request.EnvId)
 	} else if err := tx.Commit(); err != nil {
 		return nil, errors.Wrap(err, "failed to commit transaction")
@@ -672,36 +677,44 @@ func (s *Server) UpdateRunnerInAnEnvironment(ctx context.Context, request Update
 	}
 }
 
-// environmentRunner decides the Runner that refreshing env's Runner assigns.
-// The caller holds env as GetEnvironmentForRunnerAssignment locked it.
-func (s *Server) environmentRunner(ctx context.Context, tx model.Tx, env *model.Environment) (string, error) {
+// environmentRunner decides the Runner that refreshing env's Runner assigns,
+// and whether env adopts it: an Environment that never had a Runner becomes
+// Native-first on the native agent its rules select, as if created now. The
+// caller holds env as GetEnvironmentForRunnerAssignment locked it.
+func (s *Server) environmentRunner(ctx context.Context, tx model.Tx, env *model.Environment) (string, bool, error) {
 	runners, err := s.getMatchingRunners(ctx, tx, env.OrgId, env.ProjectId, env.EnvTypeId)
 	if err != nil {
-		return "", errors.Wrapf(err, "failed to get matching runners for environment %s/%s", env.ProjectId, env.Id)
+		return "", false, errors.Wrapf(err, "failed to get matching runners for environment %s/%s", env.ProjectId, env.Id)
 	}
 	if len(runners) == 0 {
-		return "", model.NewErrConflict("no matching runner found for the supplied environment")
+		return "", false, model.NewErrConflict("no matching runner found for the supplied environment")
 	}
 	selected, err := s.nativeFirstEnvironmentRunner(ctx, tx, env.OrgId, env.ProjectId, env.EnvTypeId)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
+	adopt := false
 	if !env.NativeFirstEligible {
-		// Assigned the agent, the Environment could neither deploy nor be
-		// handed over: the agent cannot continue another Runner's state.
-		if selected != nil && env.RunnerId.IsSet() {
-			return "", model.NewErrConflict(fmt.Sprintf("Environment '%s' keeps Runner '%s' until it is handed over to the native agent '%s' its Runner rules select: octl environments hand-over-runner %s %s --runner %s --reason <text>",
+		switch {
+		case selected == nil:
+			return runners[0].Rule.RunnerId, false, nil
+		case env.RunnerId.IsSet():
+			// Assigned the agent, the Environment could neither deploy nor be
+			// handed over: the agent cannot continue another Runner's state.
+			return "", false, model.NewErrConflict(fmt.Sprintf("Environment '%s' keeps Runner '%s' until it is handed over to the native agent '%s' its Runner rules select: octl environments hand-over-runner %s %s --runner %s --reason <text>",
 				env.Id, env.RunnerId.Must(), selected.Id, env.ProjectId, env.Id, selected.Id))
 		}
-		return runners[0].Rule.RunnerId, nil
+		adopted := *env
+		adopted.NativeFirstEligible = true
+		env, adopt = &adopted, true
 	}
 	if selected == nil {
-		return "", model.NewErrConflict("Native-first Environment requires a Native Runner; explicit custody handoff is required")
+		return "", false, model.NewErrConflict("Native-first Environment requires a Native Runner; explicit custody handoff is required")
 	}
 	if err := model.CheckNativeFirstRunnerAssignment(ctx, tx, env, selected); err != nil {
-		return "", err
+		return "", false, err
 	}
-	return selected.Id, nil
+	return selected.Id, adopt, nil
 }
 
 // Get an Environment by UUID
