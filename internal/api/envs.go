@@ -649,28 +649,11 @@ func (s *Server) UpdateRunnerInAnEnvironment(ctx context.Context, request Update
 		return nil, err
 	}
 
-	runners, err := s.getMatchingRunners(ctx, tx, request.OrgId, request.ProjectId, env.EnvTypeId)
-	if err != nil {
-		return nil, errors.Wrapf(err, "failed to get matching runners for environment %s/%s", request.ProjectId, request.EnvId)
-	} else if len(runners) == 0 {
-		return UpdateRunnerInAnEnvironment409JSONResponse{N409ConflictJSONResponse: Generate409FromModelErr(model.NewErrConflict("no matching runner found for the supplied environment"))}, nil
-	}
-	refreshedRunnerId := runners[0].Rule.RunnerId
-	if env.NativeFirstEligible {
-		selected, selectionErr := s.nativeFirstEnvironmentRunner(ctx, tx, request.OrgId, request.ProjectId, env.EnvTypeId)
-		if selectionErr == nil && selected == nil {
-			selectionErr = model.NewErrConflict("Native-first Environment requires a Native Runner; explicit custody handoff is required")
-		}
-		if selectionErr == nil {
-			selectionErr = model.CheckNativeFirstRunnerAssignment(ctx, tx, env, selected)
-		}
-		if selectionErr != nil {
-			if conflict, ok := model.IsErrConflict(selectionErr); ok {
-				return UpdateRunnerInAnEnvironment409JSONResponse{N409ConflictJSONResponse: Generate409FromModelErr(conflict)}, nil
-			}
-			return nil, selectionErr
-		}
-		refreshedRunnerId = selected.Id
+	refreshedRunnerId, err := s.environmentRunner(ctx, tx, env)
+	if conflict, ok := model.IsErrConflict(err); ok {
+		return UpdateRunnerInAnEnvironment409JSONResponse{N409ConflictJSONResponse: Generate409FromModelErr(conflict)}, nil
+	} else if err != nil {
+		return nil, err
 	}
 	if ref.DerefOr(request.Params.DryRun, false) {
 		logger.Info("dry run: returning runner ID without making changes", zap.String("runnerId", refreshedRunnerId))
@@ -687,6 +670,32 @@ func (s *Server) UpdateRunnerInAnEnvironment(ctx context.Context, request Update
 		logger.Info("runner updated in environment", logging.ZapRunnerId(refreshedRunnerId))
 		return UpdateRunnerInAnEnvironment200JSONResponse{RunnerId: refreshedRunnerId, Updated: true}, nil
 	}
+}
+
+// environmentRunner decides the Runner that refreshing env's Runner assigns.
+// The caller holds env as GetEnvironmentForRunnerAssignment locked it.
+func (s *Server) environmentRunner(ctx context.Context, tx model.Tx, env *model.Environment) (string, error) {
+	runners, err := s.getMatchingRunners(ctx, tx, env.OrgId, env.ProjectId, env.EnvTypeId)
+	if err != nil {
+		return "", errors.Wrapf(err, "failed to get matching runners for environment %s/%s", env.ProjectId, env.Id)
+	}
+	if len(runners) == 0 {
+		return "", model.NewErrConflict("no matching runner found for the supplied environment")
+	}
+	if !env.NativeFirstEligible {
+		return runners[0].Rule.RunnerId, nil
+	}
+	selected, err := s.nativeFirstEnvironmentRunner(ctx, tx, env.OrgId, env.ProjectId, env.EnvTypeId)
+	if err != nil {
+		return "", err
+	}
+	if selected == nil {
+		return "", model.NewErrConflict("Native-first Environment requires a Native Runner; explicit custody handoff is required")
+	}
+	if err := model.CheckNativeFirstRunnerAssignment(ctx, tx, env, selected); err != nil {
+		return "", err
+	}
+	return selected.Id, nil
 }
 
 // Get an Environment by UUID
