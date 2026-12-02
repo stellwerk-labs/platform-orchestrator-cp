@@ -8,7 +8,9 @@ ALTER TABLE plugin_packages ADD COLUMN plugin_manifest BYTEA
 
 -- +goose Down
 -- The previous application cannot keep a package's licence trust; its
--- plugins would silently fall back to the operator's trust file.
+-- plugins would silently fall back to the operator's trust file. The lock
+-- keeps a push from storing a plugin manifest after the check.
+LOCK TABLE plugin_packages IN ACCESS EXCLUSIVE MODE;
 -- +goose StatementBegin
 DO $$ BEGIN
     IF EXISTS (SELECT 1 FROM plugin_packages WHERE plugin_manifest IS NOT NULL) THEN

@@ -20,7 +20,9 @@ ALTER TABLE plugin_entitlement_revocations ALTER COLUMN plugin_id DROP DEFAULT;
 
 -- +goose Down
 -- The previous application keeps one revocation state per issuer and would
--- apply one plugin's snapshots to every plugin.
+-- apply one plugin's snapshots to every plugin. The lock keeps an import
+-- from adding a per-plugin snapshot after the check.
+LOCK TABLE plugin_entitlement_revocation_snapshots, plugin_entitlement_revocations IN ACCESS EXCLUSIVE MODE;
 -- +goose StatementBegin
 DO $$ BEGIN
     IF EXISTS (SELECT 1 FROM plugin_entitlement_revocation_snapshots WHERE plugin_id <> '') THEN
