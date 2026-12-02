@@ -301,6 +301,45 @@ func TestPluginManagerOperatorAPIInstallsWithoutRestart(t *testing.T) {
 	require.Contains(t, string(last.After), `"state":"disabled"`)
 }
 
+// A package registers with the exact bytes of its package manifest, which
+// every read returns. Pushing them again changes nothing; pushing them for a
+// package registered without them attaches them, because bytes of the
+// package digest are the package's own.
+func TestPackagePushStoresThePackageManifest(t *testing.T) {
+	db, _ := pluginDeploymentBoundaryDatabase(t)
+	iam := operatorIAM(t)
+	api := newOperatorAPI(t, pluginManagerServer(t, db, iam), iam)
+	push := func(status int, version string, pluginManifest *[]byte) PluginPackage {
+		t.Helper()
+		bytes := []byte(`{"schemaVersion":1,"pluginId":"dev.example.other","pluginVersion":"` + version + `"}`)
+		return decode[PluginPackage](t, api.call(pluginOperator, http.MethodPost, "/plugin-packages", uuid.NewString(), PluginPackagePush{
+			ExpectedRevision: api.revision(), Reason: "Register the package", ManifestSha256: sha256Hex(bytes), PluginManifest: pluginManifest,
+			Manifest: json.RawMessage(`{"id":"dev.example.other","display_name":"Other","version":"` + version + `"}`)}), status)
+	}
+	first := []byte(`{"schemaVersion":1,"pluginId":"dev.example.other","pluginVersion":"1.0.0"}`)
+	created := push(http.StatusCreated, "1.0.0", &first)
+	require.Equal(t, first, *created.PluginManifest)
+	again := push(http.StatusCreated, "1.0.0", &first)
+	require.Equal(t, *created.Revision, *again.Revision, "the same package and package manifest change nothing")
+	require.Equal(t, first, *again.PluginManifest)
+
+	unattached := push(http.StatusCreated, "1.1.0", nil)
+	require.Nil(t, unattached.PluginManifest)
+	second := []byte(`{"schemaVersion":1,"pluginId":"dev.example.other","pluginVersion":"1.1.0"}`)
+	attached := push(http.StatusCreated, "1.1.0", &second)
+	require.Equal(t, *unattached.Revision+1, *attached.Revision)
+	require.Equal(t, second, *attached.PluginManifest)
+	require.Equal(t, "plugin_package.push", api.lastAudit().Action)
+	page := decode[PluginPackagePage](t, api.call(pluginOperator, http.MethodGet, "/plugin-packages", "", nil), http.StatusOK)
+	require.Len(t, page.Items, 2)
+	require.Equal(t, [][]byte{first, second}, [][]byte{*page.Items[0].PluginManifest, *page.Items[1].PluginManifest})
+
+	foreign := []byte(`{"schemaVersion":1,"pluginId":"dev.example.other","pluginVersion":"1.2.0"}`)
+	requireErrorCode(t, api.call(pluginOperator, http.MethodPost, "/plugin-packages", uuid.NewString(), PluginPackagePush{
+		ExpectedRevision: api.revision(), Reason: "Register the package", ManifestSha256: sha256Hex(first), PluginManifest: &foreign,
+		Manifest: json.RawMessage(`{"id":"dev.example.other","display_name":"Other","version":"1.2.0"}`)}), http.StatusBadRequest, "plugin_package_manifest_invalid")
+}
+
 func TestOnlyPlatformOperatorsReachThePluginManager(t *testing.T) {
 	db, grant := pluginDeploymentBoundaryDatabase(t)
 	reader := userid.NewHumanUserId()

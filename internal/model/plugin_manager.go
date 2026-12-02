@@ -65,8 +65,11 @@ type PluginPackage struct {
 	PluginID       string          `json:"plugin_id"`
 	Version        string          `json:"version"`
 	Manifest       json.RawMessage `json:"manifest"`
-	CreatedAt      time.Time       `json:"created_at"`
-	CreatedBy      uuid.UUID       `json:"created_by"`
+	// PluginManifest is the package manifest whose SHA-256 is ManifestSHA256,
+	// nil for a package registered without it.
+	PluginManifest []byte    `json:"plugin_manifest,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+	CreatedBy      uuid.UUID `json:"created_by"`
 }
 
 // PluginInstallation is the operator record of one installed plugin.
@@ -340,12 +343,12 @@ func PluginManagerRevision(ctx context.Context, tx Tx) (int64, error) {
 	return revision, err
 }
 
-const pluginPackageColumns = `manifest_sha256, plugin_id, version, manifest, created_at, created_by`
+const pluginPackageColumns = `manifest_sha256, plugin_id, version, manifest, plugin_manifest, created_at, created_by`
 
 func scanPluginPackage(row interface{ Scan(...any) error }) (PluginPackage, error) {
 	var item PluginPackage
 	var manifest []byte
-	err := row.Scan(&item.ManifestSHA256, &item.PluginID, &item.Version, &manifest, &item.CreatedAt, &item.CreatedBy)
+	err := row.Scan(&item.ManifestSHA256, &item.PluginID, &item.Version, &manifest, &item.PluginManifest, &item.CreatedAt, &item.CreatedBy)
 	item.Manifest = manifest
 	return item, err
 }
@@ -379,11 +382,19 @@ func ListPluginPackages(ctx context.Context, tx Tx) ([]PluginPackage, error) {
 
 // InsertPluginPackage stores a new immutable package.
 func InsertPluginPackage(ctx context.Context, tx Tx, item PluginPackage) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO plugin_packages (manifest_sha256, plugin_id, version, manifest, created_by) VALUES ($1,$2,$3,$4,$5)`,
-		item.ManifestSHA256, item.PluginID, item.Version, string(item.Manifest), item.CreatedBy)
+	_, err := tx.ExecContext(ctx, `INSERT INTO plugin_packages (manifest_sha256, plugin_id, version, manifest, plugin_manifest, created_by) VALUES ($1,$2,$3,$4,$5,$6)`,
+		item.ManifestSHA256, item.PluginID, item.Version, string(item.Manifest), sql.Null[[]byte]{V: item.PluginManifest, Valid: item.PluginManifest != nil}, item.CreatedBy)
 	if isUniqueViolation(err, "plugin_packages_plugin_id_version_key") {
 		return ErrConflict{Code: "plugin_package_conflict", Message: "This plugin version is already registered with a different manifest digest."}
 	}
+	return err
+}
+
+// AttachPluginManifest stores the package manifest of a package registered
+// without it. The database refuses bytes whose SHA-256 is not the package
+// digest.
+func AttachPluginManifest(ctx context.Context, tx Tx, digest string, pluginManifest []byte) error {
+	_, err := tx.ExecContext(ctx, `UPDATE plugin_packages SET plugin_manifest=$2 WHERE manifest_sha256=$1 AND plugin_manifest IS NULL`, digest, pluginManifest)
 	return err
 }
 

@@ -4706,6 +4706,9 @@ type PluginPackage struct {
 	ManifestSha256 string             `json:"manifest_sha256"`
 	PluginId       string             `json:"plugin_id"`
 
+	// PluginManifest The exact bytes of the package manifest registered with the package, base64-encoded. Absent for a package registered without it.
+	PluginManifest *[]byte `json:"plugin_manifest,omitempty"`
+
 	// Revision The Plugin Manager revision this response reflects.
 	Revision *int64 `json:"revision,omitempty"`
 	Version  string `json:"version"`
@@ -4726,7 +4729,10 @@ type PluginPackagePush struct {
 
 	// ManifestSha256 SHA-256 of the package manifest the plugin runtime verifies.
 	ManifestSha256 string `json:"manifest_sha256"`
-	Reason         string `json:"reason"`
+
+	// PluginManifest Optional. The exact bytes of that package manifest (plugin-manifest.json), base64-encoded. Core refuses them when their SHA-256 is not manifest_sha256 or they exceed 256 KiB; when schemaVersion is not 1 or pluginId and pluginVersion are not the id and version of manifest; when the entitlement mode, features or limits differ from those of manifest; and when entitlement.trust, the licence trust the package brings for its plugin, is given without mode required, is not a valid trust document of its stated trust_class, or has an issuer whose plugin_ids is not exactly [pluginId].
+	PluginManifest *[]byte `json:"plugin_manifest,omitempty"`
+	Reason         string  `json:"reason"`
 }
 
 // PluginPinOperationReceipt defines model for PluginPinOperationReceipt.
@@ -8605,7 +8611,7 @@ type ClientInterface interface {
 
 	// PushPluginPackageWithBody Register an immutable plugin package.
 	//
-	// Requires plugin_manager_write. Core validates the registration manifest; the digest names the package manifest that the plugin runtime verifies. Pushing the same digest with the same manifest again changes nothing. Every write is idempotent by key, requires the expected Plugin Manager revision and a reason, and writes one audit event in the same transaction.
+	// Requires plugin_manager_write. Core validates the registration manifest; the digest names the package manifest that the plugin runtime verifies. With plugin_manifest, Core also checks those exact bytes against the digest and the registration manifest and refuses them with 400 plugin_package_manifest_invalid. Pushing the same digest with the same manifest again changes nothing, except that it attaches a plugin_manifest to a package registered without one. Every write is idempotent by key, requires the expected Plugin Manager revision and a reason, and writes one audit event in the same transaction.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -8614,7 +8620,7 @@ type ClientInterface interface {
 
 	// PushPluginPackage Register an immutable plugin package.
 	//
-	// Requires plugin_manager_write. Core validates the registration manifest; the digest names the package manifest that the plugin runtime verifies. Pushing the same digest with the same manifest again changes nothing. Every write is idempotent by key, requires the expected Plugin Manager revision and a reason, and writes one audit event in the same transaction.
+	// Requires plugin_manager_write. Core validates the registration manifest; the digest names the package manifest that the plugin runtime verifies. With plugin_manifest, Core also checks those exact bytes against the digest and the registration manifest and refuses them with 400 plugin_package_manifest_invalid. Pushing the same digest with the same manifest again changes nothing, except that it attaches a plugin_manifest to a package registered without one. Every write is idempotent by key, requires the expected Plugin Manager revision and a reason, and writes one audit event in the same transaction.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -12330,7 +12336,7 @@ func (c *Client) ListPluginPackages(ctx context.Context, reqEditors ...RequestEd
 
 // PushPluginPackageWithBody Register an immutable plugin package.
 //
-// Requires plugin_manager_write. Core validates the registration manifest; the digest names the package manifest that the plugin runtime verifies. Pushing the same digest with the same manifest again changes nothing. Every write is idempotent by key, requires the expected Plugin Manager revision and a reason, and writes one audit event in the same transaction.
+// Requires plugin_manager_write. Core validates the registration manifest; the digest names the package manifest that the plugin runtime verifies. With plugin_manifest, Core also checks those exact bytes against the digest and the registration manifest and refuses them with 400 plugin_package_manifest_invalid. Pushing the same digest with the same manifest again changes nothing, except that it attaches a plugin_manifest to a package registered without one. Every write is idempotent by key, requires the expected Plugin Manager revision and a reason, and writes one audit event in the same transaction.
 //
 // Takes any type of body and a specified content type.
 //
@@ -12349,7 +12355,7 @@ func (c *Client) PushPluginPackageWithBody(ctx context.Context, params *PushPlug
 
 // PushPluginPackage Register an immutable plugin package.
 //
-// Requires plugin_manager_write. Core validates the registration manifest; the digest names the package manifest that the plugin runtime verifies. Pushing the same digest with the same manifest again changes nothing. Every write is idempotent by key, requires the expected Plugin Manager revision and a reason, and writes one audit event in the same transaction.
+// Requires plugin_manager_write. Core validates the registration manifest; the digest names the package manifest that the plugin runtime verifies. With plugin_manifest, Core also checks those exact bytes against the digest and the registration manifest and refuses them with 400 plugin_package_manifest_invalid. Pushing the same digest with the same manifest again changes nothing, except that it attaches a plugin_manifest to a package registered without one. Every write is idempotent by key, requires the expected Plugin Manager revision and a reason, and writes one audit event in the same transaction.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -22974,7 +22980,7 @@ type ClientWithResponsesInterface interface {
 
 	// PushPluginPackageWithBodyWithResponse Register an immutable plugin package.
 	//
-	// Requires plugin_manager_write. Core validates the registration manifest; the digest names the package manifest that the plugin runtime verifies. Pushing the same digest with the same manifest again changes nothing. Every write is idempotent by key, requires the expected Plugin Manager revision and a reason, and writes one audit event in the same transaction.
+	// Requires plugin_manager_write. Core validates the registration manifest; the digest names the package manifest that the plugin runtime verifies. With plugin_manifest, Core also checks those exact bytes against the digest and the registration manifest and refuses them with 400 plugin_package_manifest_invalid. Pushing the same digest with the same manifest again changes nothing, except that it attaches a plugin_manifest to a package registered without one. Every write is idempotent by key, requires the expected Plugin Manager revision and a reason, and writes one audit event in the same transaction.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -22983,7 +22989,7 @@ type ClientWithResponsesInterface interface {
 
 	// PushPluginPackageWithResponse Register an immutable plugin package.
 	//
-	// Requires plugin_manager_write. Core validates the registration manifest; the digest names the package manifest that the plugin runtime verifies. Pushing the same digest with the same manifest again changes nothing. Every write is idempotent by key, requires the expected Plugin Manager revision and a reason, and writes one audit event in the same transaction.
+	// Requires plugin_manager_write. Core validates the registration manifest; the digest names the package manifest that the plugin runtime verifies. With plugin_manifest, Core also checks those exact bytes against the digest and the registration manifest and refuses them with 400 plugin_package_manifest_invalid. Pushing the same digest with the same manifest again changes nothing, except that it attaches a plugin_manifest to a package registered without one. Every write is idempotent by key, requires the expected Plugin Manager revision and a reason, and writes one audit event in the same transaction.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -34874,7 +34880,7 @@ func (c *ClientWithResponses) ListPluginPackagesWithResponse(ctx context.Context
 
 // PushPluginPackageWithBodyWithResponse Register an immutable plugin package.
 //
-// Requires plugin_manager_write. Core validates the registration manifest; the digest names the package manifest that the plugin runtime verifies. Pushing the same digest with the same manifest again changes nothing. Every write is idempotent by key, requires the expected Plugin Manager revision and a reason, and writes one audit event in the same transaction.
+// Requires plugin_manager_write. Core validates the registration manifest; the digest names the package manifest that the plugin runtime verifies. With plugin_manifest, Core also checks those exact bytes against the digest and the registration manifest and refuses them with 400 plugin_package_manifest_invalid. Pushing the same digest with the same manifest again changes nothing, except that it attaches a plugin_manifest to a package registered without one. Every write is idempotent by key, requires the expected Plugin Manager revision and a reason, and writes one audit event in the same transaction.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -34889,7 +34895,7 @@ func (c *ClientWithResponses) PushPluginPackageWithBodyWithResponse(ctx context.
 
 // PushPluginPackageWithResponse Register an immutable plugin package.
 //
-// Requires plugin_manager_write. Core validates the registration manifest; the digest names the package manifest that the plugin runtime verifies. Pushing the same digest with the same manifest again changes nothing. Every write is idempotent by key, requires the expected Plugin Manager revision and a reason, and writes one audit event in the same transaction.
+// Requires plugin_manager_write. Core validates the registration manifest; the digest names the package manifest that the plugin runtime verifies. With plugin_manifest, Core also checks those exact bytes against the digest and the registration manifest and refuses them with 400 plugin_package_manifest_invalid. Pushing the same digest with the same manifest again changes nothing, except that it attaches a plugin_manifest to a package registered without one. Every write is idempotent by key, requires the expected Plugin Manager revision and a reason, and writes one audit event in the same transaction.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //

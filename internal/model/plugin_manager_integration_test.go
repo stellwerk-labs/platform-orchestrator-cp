@@ -4,6 +4,8 @@ package model
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -153,6 +155,29 @@ func TestPluginManagerMigrationRefusesDowngradeWithAudit(t *testing.T) {
 	version, err := provider.GetDBVersion(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, int64(41), version)
+}
+
+// The database keeps a package manifest only under its own digest and
+// refuses a downgrade that would discard it.
+func TestPluginPackageKeepsOnlyItsOwnPackageManifest(t *testing.T) {
+	db := externalOperationDatabaseWith(t)
+	ctx := t.Context()
+	own := []byte(`{"schemaVersion":1,"pluginId":"dev.example.workflow","pluginVersion":"1.0.0"}`)
+	sum := sha256.Sum256(own)
+	pkg := PluginPackage{ManifestSHA256: hex.EncodeToString(sum[:]), PluginID: fixturePlugin, Version: "1.0.0", Manifest: json.RawMessage(`{}`), CreatedBy: fixtureOperator}
+	insert := func(pluginManifest []byte) error {
+		tx, err := db.BeginTx(ctx, nil)
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback() }()
+		pkg.PluginManifest = pluginManifest
+		if err := InsertPluginPackage(ctx, tx, pkg); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	require.ErrorContains(t, insert([]byte(`{"schemaVersion":1,"pluginId":"dev.example.workflow","pluginVersion":"2.0.0"}`)), "plugin_packages_plugin_manifest_check")
+	require.NoError(t, insert(own))
+	require.ErrorContains(t, exerciseSQLMigrationDown(t, db, 68, false), "cannot discard registered package manifests")
 }
 
 func TestRequirePluginEnablementFollowsTheDatabase(t *testing.T) {

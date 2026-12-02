@@ -234,7 +234,7 @@ func TestMaintenanceReadinessRefusesInventoryChangeDuringReports(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	_, err = server.PluginManager.PushPackage(ctx, pluginmanager.Command{Actor: pluginOperator,
-		IdempotencyKey: uuid.NewString(), ExpectedRevision: 0, Reason: "Register the next package"}, sha256Hex(manifest), manifest)
+		IdempotencyKey: uuid.NewString(), ExpectedRevision: 0, Reason: "Register the next package"}, sha256Hex(manifest), manifest, nil)
 	require.NoError(t, err)
 	unblock()
 	select {

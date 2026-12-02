@@ -273,9 +273,11 @@ func checkOrganizationLimit(ctx context.Context, tx model.Tx, installation model
 		"The installation-wide licence allows %d enabled organizations; %d are enabled and the change would enable %d more. Import a grant with a higher limit or disable an organization first.", limit, enabled, added)}
 }
 
-// PushPackage registers an immutable package. Pushing the same digest and
-// manifest again changes nothing.
-func (m *Manager) PushPackage(ctx context.Context, command Command, digest string, raw json.RawMessage) (Package, error) {
+// PushPackage registers an immutable package, optionally with its package
+// manifest (pluginManifest, nil without it), the exact bytes whose SHA-256 is
+// digest. Pushing the same digest and manifest again changes nothing, except
+// that it attaches the package manifest to a package registered without it.
+func (m *Manager) PushPackage(ctx context.Context, command Command, digest string, raw json.RawMessage, pluginManifest []byte) (Package, error) {
 	manifest, err := plugins.DecodeManifest(raw)
 	if err != nil {
 		return Package{}, invalid("plugin_manifest_invalid", err)
@@ -286,12 +288,19 @@ func (m *Manager) PushPackage(ctx context.Context, command Command, digest strin
 	if !manifestDigest.MatchString(digest) {
 		return Package{}, invalid("plugin_manifest_invalid", fmt.Errorf("the manifest digest must be a lowercase SHA-256 hex string"))
 	}
+	payload := map[string]any{"manifest_sha256": digest, "manifest": manifest}
+	if pluginManifest != nil {
+		if err := plugins.ValidatePackageManifest(pluginManifest, digest, manifest); err != nil {
+			return Package{}, invalid("plugin_package_manifest_invalid", err)
+		}
+		payload["plugin_manifest"] = pluginManifest
+	}
 	canonical, err := json.Marshal(manifest)
 	if err != nil {
 		return Package{}, err
 	}
 	var result Package
-	err = m.execute(ctx, command, "plugin_package.push", map[string]any{"manifest_sha256": digest, "manifest": manifest},
+	err = m.execute(ctx, command, "plugin_package.push", payload,
 		func(ctx context.Context, tx model.Tx) (*model.PluginManagerChange, error) {
 			existing, err := model.GetPluginPackage(ctx, tx, digest)
 			if err == nil {
@@ -302,12 +311,20 @@ func (m *Manager) PushPackage(ctx context.Context, command Command, digest strin
 				if same, err := equalJSON(stored, manifest); err != nil || !same {
 					return nil, conflictOr(err, model.ErrConflict{Code: "plugin_package_conflict", Message: "The manifest digest is already registered with a different manifest."})
 				}
-				return nil, nil
+				// Bytes of this digest are the package's own, so they attach.
+				if pluginManifest == nil || existing.PluginManifest != nil {
+					return nil, nil
+				}
+				if err := model.AttachPluginManifest(ctx, tx, digest, pluginManifest); err != nil {
+					return nil, err
+				}
+				attached, err := model.GetPluginPackage(ctx, tx, digest)
+				return &model.PluginManagerChange{Action: "plugin_package.push", Before: existing, After: attached}, err
 			}
 			if _, missing := model.IsErrNotFound(err); !missing {
 				return nil, err
 			}
-			pkg := model.PluginPackage{ManifestSHA256: digest, PluginID: manifest.ID, Version: manifest.Version, Manifest: canonical, CreatedBy: command.Actor}
+			pkg := model.PluginPackage{ManifestSHA256: digest, PluginID: manifest.ID, Version: manifest.Version, Manifest: canonical, PluginManifest: pluginManifest, CreatedBy: command.Actor}
 			if err := model.InsertPluginPackage(ctx, tx, pkg); err != nil {
 				return nil, err
 			}

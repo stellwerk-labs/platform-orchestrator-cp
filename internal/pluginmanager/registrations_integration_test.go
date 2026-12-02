@@ -114,7 +114,7 @@ func TestRegistrationsNeverCollideAcrossInstallations(t *testing.T) {
 		"the served prefix in capitals":           routePrefix("/Rollouts"),
 	} {
 		raw, digest := edited(t, third, edit)
-		_, err := writer.manager.PushPackage(ctx, ops.command(""), digest, raw)
+		_, err := writer.manager.PushPackage(ctx, ops.command(""), digest, raw, nil)
 		requireCode(t, err, "plugin_manifest_invalid", name)
 	}
 
@@ -122,7 +122,7 @@ func TestRegistrationsNeverCollideAcrossInstallations(t *testing.T) {
 	// the activation that would switch is refused and changes nothing, and
 	// the predecessor stays served.
 	successor, successorDigest := edited(t, mustVersion(t, second, "1.1.0", 0), routePrefix("/rollouts"))
-	pkg, err := writer.manager.PushPackage(ctx, ops.command(""), successorDigest, successor)
+	pkg, err := writer.manager.PushPackage(ctx, ops.command(""), successorDigest, successor, nil)
 	require.NoError(t, err)
 	ops.revision = pkg.Revision
 	ops.installation(writer.manager.Upgrade(ctx, ops.command(""), other.InstallationID, successorDigest))
