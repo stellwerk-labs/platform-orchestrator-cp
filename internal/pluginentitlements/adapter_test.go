@@ -146,7 +146,7 @@ func TestVerifyBundleSkipsOnlyRejectedDocuments(t *testing.T) {
 	}
 	require.Equal(t, expected, diagnostics[:5])
 	require.Len(t, diagnostics, 6)
-	require.Equal(t, DiagnosticRevocationsRejected, diagnostics[5].Code)
+	require.Equal(t, Diagnostic{DiagnosticRevocationsRejected, "revocation snapshot 0 verifies against the trust of no installed plugin"}, diagnostics[5])
 }
 
 func TestVerifyBundleWithoutInstalledBindingRejectsEveryGrant(t *testing.T) {

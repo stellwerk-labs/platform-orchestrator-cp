@@ -225,10 +225,12 @@ func ImportPluginEntitlementGrant(ctx context.Context, db Databaser, optionalTx 
 
 // ImportPluginEntitlementRevocations persists a full signed snapshot that
 // verified against the trust of plugin and only adds revocation rows of that
-// plugin. The plugin's revocation state is its own rows and the rows imported
-// before revocations were kept per plugin, which have the empty plugin ID: a
-// snapshot must not be older than either and must include every issuance
-// either revoked. The issuer exclusive lock fences all forward decisions.
+// plugin. It must not be older than the plugin's own snapshots of the issuer
+// and must include every issuance they revoked. Rows imported before
+// revocations were kept per plugin, which have the empty plugin ID, still
+// revoke at every decision but do not bind the plugin's own snapshots: a
+// plugin that shares only the issuer ID with them would otherwise never
+// import one. The issuer exclusive lock fences all forward decisions.
 func ImportPluginEntitlementRevocations(ctx context.Context, db Databaser, optionalTx Tx, plugin string, snapshot entitlements.Revocations, importer string, sourceDigest [32]byte) (bool, error) {
 	if err := validEntitlementImport(snapshot.Envelope, snapshot.Digest, snapshot.Issuer, importer, sourceDigest, snapshot.TrustClass); err != nil {
 		return false, err
@@ -246,7 +248,7 @@ func ImportPluginEntitlementRevocations(ctx context.Context, db Databaser, optio
 		}
 		var priorSequence int64
 		var priorDigest []byte
-		err = tx.QueryRowContext(ctx, `SELECT revocation_sequence,digest FROM plugin_entitlement_revocation_snapshots WHERE plugin_id IN ($1,'') AND issuer=$2 ORDER BY revocation_sequence DESC LIMIT 1`, plugin, snapshot.Issuer).Scan(&priorSequence, &priorDigest)
+		err = tx.QueryRowContext(ctx, `SELECT revocation_sequence,digest FROM plugin_entitlement_revocation_snapshots WHERE plugin_id=$1 AND issuer=$2 ORDER BY revocation_sequence DESC LIMIT 1`, plugin, snapshot.Issuer).Scan(&priorSequence, &priorDigest)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return false, err
 		}
@@ -258,7 +260,7 @@ func ImportPluginEntitlementRevocations(ctx context.Context, db Databaser, optio
 				return false, nil
 			}
 		}
-		previous, err := tx.QueryContext(ctx, `SELECT issuance_id FROM plugin_entitlement_revocations WHERE plugin_id IN ($1,'') AND issuer=$2`, plugin, snapshot.Issuer)
+		previous, err := tx.QueryContext(ctx, `SELECT issuance_id FROM plugin_entitlement_revocations WHERE plugin_id=$1 AND issuer=$2`, plugin, snapshot.Issuer)
 		if err != nil {
 			return false, err
 		}

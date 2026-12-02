@@ -255,19 +255,13 @@ func verifyBundle(bundle Bundle, mode entitlements.TrustClass, targets importTar
 	snapshots := make([]indexedRevocations, 0, len(bundle.Revocations))
 	for i, encoded := range bundle.Revocations {
 		accepted := indexedRevocations{index: i}
-		refusal := errors.New("no plugin is installed")
-		for j, plugin := range pluginIDs {
-			snapshot, err := entitlements.VerifyRevocations(encoded, targets.trust[plugin], mode, now)
-			if err != nil {
-				if j == 0 {
-					refusal = err
-				}
-				continue
+		for _, plugin := range pluginIDs {
+			if snapshot, err := entitlements.VerifyRevocations(encoded, targets.trust[plugin], mode, plugin, now); err == nil {
+				accepted.Revocations, accepted.plugins = snapshot, append(accepted.plugins, plugin)
 			}
-			accepted.Revocations, accepted.plugins = snapshot, append(accepted.plugins, plugin)
 		}
 		if len(accepted.plugins) == 0 {
-			diagnostics = append(diagnostics, Diagnostic{DiagnosticRevocationsRejected, fmt.Sprintf("revocation snapshot %d: %v", i, refusal)})
+			diagnostics = append(diagnostics, Diagnostic{DiagnosticRevocationsRejected, fmt.Sprintf("revocation snapshot %d verifies against the trust of no installed plugin", i)})
 			continue
 		}
 		snapshots = append(snapshots, accepted)
@@ -317,11 +311,11 @@ type importTargets struct {
 	anyPackageTrust bool
 }
 
-// readImportTargets returns the trust of every plugin with an installation that
-// is not purged, an uninstalled one included so that a reinstall keeps the
-// revocations imported meanwhile. A package's own trust counts only once the
-// running plugin proved the package; until then the plugin's trust is the
-// operator file. For every installation Core can serve whose package requires
+// readImportTargets returns the trust of every plugin with an installation
+// that is not purged. A package's own trust counts only once the running
+// plugin proved the package; until then, and while the installation is
+// uninstalled, the plugin's trust is the operator file, so only a plugin that
+// uses the file keeps the revocations imported while it is uninstalled. For every installation Core can serve whose package requires
 // an entitlement it adds the installation scope, which an installation-wide
 // grant fits even before any organization is enabled, and the binding of each
 // organization enablement.

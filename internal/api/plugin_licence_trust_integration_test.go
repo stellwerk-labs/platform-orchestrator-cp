@@ -443,3 +443,31 @@ func TestAGrantReusingAnotherPluginsIssuanceIDIsSkipped(t *testing.T) {
 	require.Equal(t, "valid", f.state(workflow.ID))
 	require.Equal(t, "not_entitled", f.state(second.ID))
 }
+
+// A partner plugin may reuse the issuer ID of the operator file with a key of
+// its own. A snapshot of the file's issuer verifies only for the plugins that
+// issuer is trusted for, so one imported while the partner still uses the
+// file, before its package is proven, does not make the partner's own
+// snapshots stale once its package trust counts. Registration, installation
+// and activation run through the operator API.
+func TestOperatorFileSnapshotsDoNotFreezeAPartnersRevocations(t *testing.T) {
+	operatorKey, partnerKey := newLicenceKey(t, "operator-2026"), newLicenceKey(t, "partner-2026")
+	workflow, partner := licensedWorkflow(), licensedSecond()
+	f := newLicenceTrustFixture(t, trustDocument(t, entitlements.Development, workflow.ID, operatorKey))
+	installPlugin(t, f.db, workflow)
+	digest := f.register(partner, pluginManifestOf(t, partner, trustDocument(t, entitlements.Development, partner.ID, partnerKey)))
+	installation := decode[PluginInstallation](t, f.api.call(pluginOperator, http.MethodPost, "/plugin-installations", uuid.NewString(),
+		PluginInstallationCreate{ExpectedRevision: f.api.revision(), Reason: "Install the partner plugin", PackageSha256: digest, BackendUrl: partner.Backend}), http.StatusCreated)
+	require.Equal(t, 1, f.importRevocations(operatorKey.revoke(t, 40, f.base, uuid.New())).ImportedRevocations, "the operator file's plugin takes the snapshot")
+
+	path := "/plugin-installations/" + installation.InstallationId.String()
+	fleet.serve(t, partner.Backend, installation.InstallationId, digest)
+	f.step(http.MethodPost, path+"/actions/activate", http.StatusOK, command(f.api.revision(), "Activate the partner plugin"))
+	f.step(http.MethodPut, path+"/organizations/acme", http.StatusOK, PluginEnablementPut{ExpectedRevision: f.api.revision(), Reason: "Enable acme", State: PluginEnablementPutStateEnabled})
+	issuance := uuid.New()
+	require.Equal(t, 1, f.importGrants(partnerKey.issue(t, issuance, 1, partner.ID, installation.InstallationId, f.acme, f.base)).ImportedGrants)
+	revoked := f.importRevocations(partnerKey.revoke(t, 3, f.base, issuance))
+	require.Empty(t, revoked.Diagnostics)
+	require.Equal(t, 1, revoked.ImportedRevocations)
+	require.Equal(t, "revoked", f.state(partner.ID))
+}

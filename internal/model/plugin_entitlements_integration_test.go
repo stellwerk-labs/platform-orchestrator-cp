@@ -86,7 +86,7 @@ func (f entitlementFixture) revocations(t *testing.T, sequence uint64, ids ...uu
 		encoded[i] = id[:]
 	}
 	claims := map[uint64]any{1: uint64(1), 2: "revocations", 3: "development.example", 4: sequence, 5: uint64(100), 6: encoded, 7: "development"}
-	snapshot, err := entitlements.VerifyRevocations(f.sign(t, claims), f.trust, entitlements.Development, time.Unix(100, 0))
+	snapshot, err := entitlements.VerifyRevocations(f.sign(t, claims), f.trust, entitlements.Development, f.binding.PluginID, time.Unix(100, 0))
 	require.NoError(t, err)
 	return snapshot
 }
@@ -533,42 +533,53 @@ func TestRevocationSequencesArePerPlugin(t *testing.T) {
 
 // Revocations imported before Core kept them per plugin were verified against
 // the operator's trust file and applied to every plugin. Migrated rows keep
-// that meaning: they revoke, and a plugin's own snapshots must follow them.
-// Once a plugin has a snapshot of its own the migration cannot be undone.
+// revoking every plugin's grants, but they do not bind a plugin's own
+// snapshots: a partner plugin that only shares the issuer ID imports its
+// first snapshot whatever the migrated sequence and issuances. Once a plugin
+// has a snapshot of its own the migration cannot be undone.
 func TestMigratedRevocationsKeepApplyingToEveryPlugin(t *testing.T) {
 	ctx := t.Context()
 	dsn := isolatedSchema(t)
 	db, err := NewDatabaser(ctx, zap.NewNop(), dsn, WithExtensionResourceJournal())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	f := newEntitlementFixtureOn(t, db)
+	ours := newEntitlementFixtureOn(t, db)
+	partner := ours.forPlugin("dev.example.partner")
 	source := sha256.Sum256([]byte("operator-file"))
-	revoked := f.grant(t, uuid.New(), 1, 100, 400, 450, []string{"feature-a"})
-	_, err = ImportPluginEntitlementGrant(ctx, db, nil, revoked, "internal_system", source)
-	require.NoError(t, err)
-	legacy := f.revocations(t, 3, revoked.IssuanceID)
+	revoked := []uuid.UUID{}
+	for _, f := range []entitlementFixture{ours, partner} {
+		grant := f.grant(t, uuid.New(), 1, 100, 400, 450, []string{"feature-a"})
+		_, err = ImportPluginEntitlementGrant(ctx, db, nil, grant, "internal_system", source)
+		require.NoError(t, err)
+		revoked = append(revoked, grant.IssuanceID)
+	}
+	slices.SortFunc(revoked, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+	legacy := ours.revocations(t, 3, revoked...)
 
 	sqlDB := schemaConnection(t, dsn)
 	require.NoError(t, goose.DownToContext(ctx, sqlDB, "migrations", 66))
 	_, err = sqlDB.ExecContext(ctx, `INSERT INTO plugin_entitlement_revocation_snapshots(issuer,revocation_sequence,cose,digest,key_id,issued_at,trust_class,importer,source_digest) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
 		legacy.Issuer, legacy.Sequence, legacy.Envelope, legacy.Digest[:], legacy.KeyID, time.Unix(legacy.IssuedAt, 0).UTC(), legacy.TrustClass, "internal_system", source[:])
 	require.NoError(t, err)
-	_, err = sqlDB.ExecContext(ctx, `INSERT INTO plugin_entitlement_revocations(issuer,issuance_id,first_snapshot_sequence,revoked_at) VALUES($1,$2,$3,$4)`,
-		legacy.Issuer, revoked.IssuanceID, legacy.Sequence, time.Unix(legacy.IssuedAt, 0).UTC())
-	require.NoError(t, err)
+	for _, id := range revoked {
+		_, err = sqlDB.ExecContext(ctx, `INSERT INTO plugin_entitlement_revocations(issuer,issuance_id,first_snapshot_sequence,revoked_at) VALUES($1,$2,$3,$4)`,
+			legacy.Issuer, id, legacy.Sequence, time.Unix(legacy.IssuedAt, 0).UTC())
+		require.NoError(t, err)
+	}
 	require.NoError(t, goose.UpContext(ctx, sqlDB, "migrations"))
+	for _, f := range []entitlementFixture{ours, partner} {
+		require.Equal(t, "revoked", f.decide(t, 150, "feature-a", false).State, f.binding.PluginID)
+	}
 
-	require.Equal(t, "revoked", f.decide(t, 150, "feature-a", false).State)
-	_, err = ImportPluginEntitlementRevocations(ctx, db, nil, f.binding.PluginID, f.revocations(t, 2, revoked.IssuanceID), "internal_system", source)
-	require.ErrorContains(t, err, "stale")
-	added := uuid.New()
-	_, err = ImportPluginEntitlementRevocations(ctx, db, nil, f.binding.PluginID, f.revocations(t, 4, added), "internal_system", source)
-	require.ErrorContains(t, err, "include all")
-	ids := []uuid.UUID{revoked.IssuanceID, added}
-	slices.SortFunc(ids, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
-	imported, err := ImportPluginEntitlementRevocations(ctx, db, nil, f.binding.PluginID, f.revocations(t, 4, ids...), "internal_system", source)
-	require.NoError(t, err)
+	imported, err := ImportPluginEntitlementRevocations(ctx, db, nil, partner.binding.PluginID, partner.revocations(t, 1, uuid.New()), "internal_system", source)
+	require.NoError(t, err, "a lower sequence than the migrated snapshot")
 	require.True(t, imported)
+	imported, err = ImportPluginEntitlementRevocations(ctx, db, nil, ours.binding.PluginID, ours.revocations(t, 5, uuid.New()), "internal_system", source)
+	require.NoError(t, err, "without the migrated issuances")
+	require.True(t, imported)
+	for _, f := range []entitlementFixture{ours, partner} {
+		require.Equal(t, "revoked", f.decide(t, 150, "feature-a", false).State, f.binding.PluginID)
+	}
 
 	require.ErrorContains(t, exerciseSQLMigrationDown(t, db, 67, false), "cannot downgrade while per-plugin revocation snapshots exist")
 }

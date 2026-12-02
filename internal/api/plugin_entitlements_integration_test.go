@@ -210,7 +210,7 @@ func (f *pluginEntitlementAPIFixture) signRevocation(t *testing.T, issuance uuid
 		return entitlements.Revocations{}
 	}
 	raw := f.sign(t, map[uint64]any{1: uint64(1), 2: "revocations", 3: "development.example", 4: uint64(1), 5: uint64(f.base), 6: [][]byte{issuance[:]}, 7: "development"})
-	snapshot, err := entitlements.VerifyRevocations(raw, f.trust, entitlements.Development, time.Unix(f.base, 0))
+	snapshot, err := entitlements.VerifyRevocations(raw, f.trust, entitlements.Development, f.item.ID, time.Unix(f.base, 0))
 	require.NoError(t, err)
 	return snapshot
 }
