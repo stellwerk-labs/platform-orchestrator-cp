@@ -20,7 +20,7 @@ and never write it.
 
 | Resource | Content |
 |---|---|
-| Package | Immutable registration manifest of one plugin version (identity, migration generation, capability declarations, operations, UI contribution, service grants, authorization policies, entitlement declaration), keyed by the SHA-256 of the package manifest. |
+| Package | Immutable registration manifest of one plugin version (identity, migration generation, capability declarations, operations, UI contribution, service grants, authorization policies, entitlement declaration), keyed by the SHA-256 of the plugin manifest (`plugin-manifest.json`). |
 | Installation | Core-assigned immutable installation UUID, served package and the target of a pending upgrade, state (`installed`, `active`, `disabled`, `uninstalled`, `purged`), backend and UI origins, two IAM platform principals (the plugin's service user and the admission checker), and the organization mode (`selected` or `all`) with the default timezone and approval policies of the enablements Core creates. |
 | Status observation | What Core last read from the running plugin's status endpoint. A fact the plugin reports, not operator state. |
 | Enablement | One organization of an installation: `enabled` or `disabled`, IANA timezone, deployment approval policies. An installation has one per organization it serves. |
@@ -33,7 +33,7 @@ Platform-scoped routes, outside any organization:
 
 | Route | Effect |
 |---|---|
-| `GET`, `POST /plugin-packages` | List; register a package, optionally with its package manifest. The same digest with the same manifest changes nothing, except that it attaches a package manifest to a package registered without one. |
+| `GET`, `POST /plugin-packages` | List; register a package with its registration manifest and, optionally, its plugin manifest, which Core keeps write-only (reads show `has_plugin_manifest`). The same digest with the same manifest changes nothing, except that it attaches a plugin manifest to a package registered without one. Once a package of a plugin has a plugin manifest, later packages need one ([plugin-entitlements.md](plugin-entitlements.md)). |
 | `GET`, `POST /plugin-installations`, `GET /plugin-installations/{id}` | List and read; install a package. Core assigns the UUID. A plugin has at most one installation. |
 | `PUT /plugin-installations/{id}/identity` | Record the service user and admission checker before activation; both must be IAM platform principals, the service user bound to the installation. |
 | `POST /plugin-installations/{id}/actions/{activate,disable,enable}` | Serve the package registrations once the running plugin proves the package, or complete a pending upgrade; keep the installation safety-only for every organization; return it to active. |
@@ -319,7 +319,7 @@ Core verifies no package signature. The plugin runtime verifies the signed
 package against the operator's publisher trust, and Core binds activation,
 upgrade, every effect and the licence binding to the package digest the
 running plugin reports; an operator holding `plugin_manager_write` is trusted
-to register the registration manifest that belongs to a digest. A package
+to register the registration manifest that belongs to a digest. A plugin
 manifest registered with the package is bound to it by that digest; Core
 reads the licence trust a package brings for its plugin from it. The decision
 and its limits are in [adr-plugin-package-trust.md](adr-plugin-package-trust.md).

@@ -235,6 +235,14 @@ See DECISIONS.md and LEARNINGS.md.
 - After review: a package's trust counts only while its installation is
   active or disabled, and a grant reusing an issuance ID its issuer already
   used is skipped with a diagnostic instead of failing the import.
+- Second review round: revocation snapshots verify only for a plugin their
+  issuer is trusted for, and migrated rows no longer bind a plugin's own
+  snapshots (the partner freeze); a stored trust that no longer parses
+  degrades only its plugin; one name per manifest; later packages of a plugin
+  with a plugin manifest need one; plugin manifest bytes are write-only with
+  `has_plugin_manifest` and size limits before decoding; downgrade guards
+  lock first; tests for the rules no test pinned; ADR on the limits of the
+  activation proof.
 - Validated against a disposable PostgreSQL (and Vault for the Runner test):
   model, api (in two halves), pluginmanager and plugin-entitlement-dev
   integration packages, all unit tests, lint, vet, `make generate` without

@@ -71,8 +71,8 @@ Core still holds no publisher trust and verifies no package signature: the
 trust is the signed package's own because the runtime verified the package
 with that digest, or because the cluster operator built the image, the same
 actor who can replace the operator's trust file. A Plugin Manager writer can
-register a package manifest of his own, but no running plugin proves its
-digest.
+register a plugin manifest of his own, but no running plugin proves its
+digest, under the limits below.
 
 Core refuses trust whose issuers name another plugin or several, keeps
 revocation state per plugin and uses the trust of the served package only, so
@@ -80,6 +80,39 @@ one package's trust never licenses or revokes another plugin. When a package
 registers its plugin manifest, Core also refuses a registration manifest that
 drops its entitlement declaration. Packages registered without it keep the
 operator's trust file ([plugin-entitlements.md](plugin-entitlements.md)).
+
+## What the activation proof establishes
+
+The proof is a plain HTTPS GET of the plugin status path at the backend
+origin of the installation. It establishes that whatever answers at that
+origin reports the installation UUID and the package digest. It does not
+establish that the plugin runtime verified that package:
+
+- A Plugin Manager writer chooses the backend origin when he creates an
+  installation.
+- The status client trusts the platform's system roots plus the plugin CA.
+
+So a writer who can stand up an HTTPS endpoint with a publicly trusted
+certificate that answers the status path can forge the proof. He purges the
+genuine installation, which needs its safety work settled, registers a
+package with a plugin manifest that brings his own key, creates an
+installation with his origin and activates it. His key then licenses the
+plugin ID and writes its revocation state. What this gains inside a plugin
+depends on whether the plugin pins the installation UUID in the requests Core
+signs for it.
+
+Open mitigations, not built:
+
+- When a plugin CA is configured, the status client trusts only that CA.
+- An operator allowlist of backend origins that Plugin Manager writers cannot
+  change.
+
+## Known properties
+
+- Core and the plugin runtime parse the plugin manifest with the same Go
+  decoder, `encoding/json`: keys match case-insensitively and the last of
+  duplicate keys wins. The trust document itself refuses duplicate keys.
+  Rejecting duplicates in the whole plugin manifest would be defence in depth.
 
 ## What the binding guarantees
 
@@ -94,7 +127,10 @@ It does not guarantee:
 - That the registration manifest belongs to the package. Core trusts the
   operator holding `plugin_manager_write` to register the registration
   manifest that ships with the package digest; a registered plugin manifest
-  only pins its plugin, version and entitlement declaration.
+  only pins its plugin, version and entitlement mode, features and limits.
+  Which operation or service action requires which feature still comes from
+  the registration manifest alone, so a writer can map a licensed operation
+  to the cheapest declared feature.
 - Anything about a runtime that lies. The runtime, its init containers and
   its trust bootstrap are part of the trusted base of an installation, like
   Core's own image.

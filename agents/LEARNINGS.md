@@ -115,5 +115,12 @@ dispatches before it.
   fixture there must not touch tables a later migration extends.
 - Decisions verify stored grants again but only look up revocation rows, so
   any trust that may write revocation state must already be proven.
+- The session scratchpad is shared with other agents: a helper there can be
+  replaced under you. Keep tools in a directory of your own and check their
+  hash before use; a replaced mutation helper left mutations in the tree.
+- Base64 rounds up to whole 3-byte groups, so an OpenAPI `maxLength` on a
+  `format: byte` field admits up to 2 bytes more than the decoded limit.
+- The request validator of the echo server reads the body before route
+  middleware; only `e.Pre` limits a body before it is decoded.
 - gofmt turns `''` in doc comments into a typographic quote. A column CHECK on
   two columns becomes `<table>_check`; name it.

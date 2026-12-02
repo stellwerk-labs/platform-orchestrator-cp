@@ -141,3 +141,21 @@ registered under it are the package's own.
   issuer cannot take one in advance. Grants stay keyed per issuer; a copied
   issuance ID is a per-grant rejection instead of a failed import.
 - `"trust": null` stays refused; the runtime has to match.
+- Second review round, decided by the owner: a revocation snapshot verifies
+  only for a plugin its issuer's `plugin_ids` name, and the import checks a
+  plugin's snapshots against its own rows only; migrated rows keep revoking
+  at decisions and reads. Revocation rows are only ever added, so the import
+  check against migrated rows protected nothing a decision does not enforce,
+  and it froze partners that reuse an issuer ID.
+- Names: plugin manifest (`plugin-manifest.json`) and registration manifest.
+  The released codes stay: `plugin_manifest_invalid` for the registration
+  manifest, `plugin_package_manifest_invalid` for the plugin manifest, and
+  the new `plugin_package_manifest_required` follows the latter.
+- Once a plugin has a package with a plugin manifest, later packages need
+  one, so a writer cannot bring the operator file back. The bytes are
+  write-only. A push body is limited to 2 MiB by a route-specific pre
+  middleware, because the request validator decodes the body before route
+  middleware runs.
+- The activation proof can be forged by a writer who controls an HTTPS
+  endpoint with a publicly trusted certificate. Documented in the ADR;
+  plugin-CA-only roots and an origin allowlist stay open.

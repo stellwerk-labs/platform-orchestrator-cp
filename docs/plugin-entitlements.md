@@ -32,8 +32,9 @@ again.
 Core verifies a plugin's licences against exactly one trust document:
 
 - The trust its package brings. A package that requires a licence may embed
-  the trust of its own plugin in its package manifest (`plugin-manifest.json`)
-  as `entitlement.trust`, a JSON object in the format of the trust file.
+  the trust of its own plugin in its plugin manifest (`plugin-manifest.json`,
+  the signed file whose SHA-256 is the package digest) as
+  `entitlement.trust`, a JSON object in the format of the trust file.
   `"trust": null` is refused, not read as absent: a package without trust
   omits the field.
 - Otherwise the trust file.
@@ -43,25 +44,40 @@ plugin, so a grant that only the file trusts shows `untrusted`. A package
 trust of another class than `PLUGIN_ENTITLEMENT_MODE` verifies no grant, and
 Core does not fall back to the file.
 
-An operator registers the package manifest with `POST /plugin-packages`
-(`plugin_manifest`: the exact bytes, base64-encoded). Its SHA-256 must be the
-package digest, which the running plugin proves at activation, so the trust is
-the signed package's own; Core holds no publisher trust
+An operator registers the plugin manifest with `POST /plugin-packages`
+(`plugin_manifest`: the exact bytes, base64-encoded), next to the registration
+manifest (`manifest`). Its SHA-256 must be the package digest, which the
+running plugin proves at activation, so the trust is the signed package's own;
+Core holds no publisher trust
 ([adr-plugin-package-trust.md](adr-plugin-package-trust.md)). Core refuses it
-with `400 plugin_package_manifest_invalid` when the digest differs or it is
-larger than 256 KiB, when it is not `schemaVersion` 1 or names another plugin
-or version than the registration manifest, when its entitlement `mode`,
-`features` or `limits` differ from the registration manifest's, and when its
-trust is given without `mode: required`, is not a valid trust document of its
-stated class, or has an issuer whose `plugin_ids` is not exactly the
-package's plugin. Pushing a registered digest again with its package manifest
-attaches it to a package registered without one; without it a package keeps
-the trust file.
+when the digest differs or it is larger than 256 KiB, when it is not
+`schemaVersion` 1 or names another plugin or version than the registration
+manifest, when its entitlement `mode`, `features` or `limits` differ from the
+registration manifest's, and when its trust is given without
+`mode: required`, is not a valid trust document of its stated class, or has
+an issuer whose `plugin_ids` is not exactly the package's plugin.
+
+Pushing a registered digest again with its plugin manifest attaches it to a
+package registered without one; a package without one keeps the trust file.
+Once a package of a plugin is registered with its plugin manifest, a new
+package of that plugin needs one too: without it the next version would fall
+back to the trust file, which may still trust a key the publisher dropped.
+Core keeps the bytes write-only; package reads and the audit show only
+`has_plugin_manifest`. A push body is limited to 2 MiB, and `plugin_manifest`
+to 349528 base64 characters before Core decodes it.
+
+The two manifests have their own error codes, kept from earlier releases:
+
+| Document | Field | Refused with |
+|---|---|---|
+| Registration manifest | `manifest` | `400 plugin_manifest_invalid` |
+| Plugin manifest (`plugin-manifest.json`) | `plugin_manifest` | `400 plugin_package_manifest_invalid` |
+| Plugin manifest missing although the plugin has one | `plugin_manifest` | `409 plugin_package_manifest_required` |
 
 A package's trust counts only once the running plugin proved the package at
 an activation of the installation, which holds while the installation is
 active or disabled. Until then anyone with `plugin_manager_write` could have
-registered the package manifest with a key of his own, so an installation
+registered the plugin manifest with a key of his own, so an installation
 that is installed, new or reinstalled, or uninstalled uses the trust file;
 Core does not record whether an uninstalled installation was ever activated.
 This costs two things:
@@ -81,14 +97,16 @@ shows the trust that counts in `entitlement.trust_source`: `package` or
 `operator_file`.
 
 Revocation state belongs to a plugin. A revocation snapshot is verified
-against the trust of every plugin with an installation that is not purged
-and imported for each plugin whose trust it verifies against; an
-uninstalled installation counts with the trust file, so a reinstall of a
-plugin that uses the file stays revoked. Its sequence and
-completeness are checked against that plugin's earlier snapshots only, so
-plugins that use the same issuer ID with other keys never revoke each
-other's grants or make each other's snapshots stale. Snapshots imported
-before revocations were kept per plugin apply to every plugin, as they did.
+against the trust of every plugin with an installation that is not purged,
+like a grant: its issuer must be trusted for that plugin. It is imported for
+each plugin whose trust it verifies against; an uninstalled installation
+counts with the trust file, so a reinstall of a plugin that uses the file
+stays revoked. Its sequence and completeness are checked against that
+plugin's earlier snapshots only. Snapshots imported before revocations were
+kept per plugin keep revoking every plugin's grants, but they do not bind a
+plugin's own snapshots. So a plugin that uses the issuer ID of the trust file,
+or of another plugin, with keys of its own never revokes the other plugins'
+grants, and their snapshots never make its own stale.
 
 ## Grant scope
 
@@ -197,7 +215,7 @@ with a stable `diagnostic` field; an import returns its problems in
 
 | `diagnostic` | Cause |
 |---|---|
-| `plugin_entitlement_trust_rejected` | The trust file could not be loaded or parsed for this mode. |
+| `plugin_entitlement_trust_rejected` | The trust file could not be loaded or parsed for this mode, or a stored package trust no longer parses; that plugin's grants show `untrusted`. |
 | `plugin_entitlement_bundle_rejected` | The bundle could not be parsed, or neither the trust file nor any installed package brings trust. |
 | `plugin_entitlement_grant_rejected` | A grant (by index) failed verification, has no exact installed binding, or was not imported. |
 | `plugin_entitlement_revocations_rejected` | A revocation snapshot (by index) verifies against no installed plugin's trust, or was not imported for one plugin. |
