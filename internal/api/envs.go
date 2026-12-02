@@ -720,9 +720,7 @@ func (s *Server) environmentRunner(ctx context.Context, tx model.Tx, env *model.
 		return "", false, model.NewErrConflict(fmt.Sprintf("Environment '%s' keeps Runner '%s' until it is handed over to the native agent '%s' its Runner rules select: octl environments hand-over-runner %s %s --runner %s --reason <text>",
 			env.Id, env.RunnerId.Must(), selected.Id, env.ProjectId, env.Id, selected.Id))
 	default:
-		adopted := *env
-		adopted.NativeFirstEligible = true
-		if err := model.CheckNativeFirstRunnerAssignment(ctx, tx, &adopted, selected); err != nil {
+		if err := model.CheckNativeRunnerAdoption(ctx, tx, env); err != nil {
 			return "", false, err
 		}
 		return selected.Id, true, nil

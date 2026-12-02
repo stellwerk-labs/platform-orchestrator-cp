@@ -349,28 +349,38 @@ func TestRunnerlessEnvironmentAdoptsItsNativeAgent(t *testing.T) {
 	require.NoError(t, err, "the agent's first admission is accepted")
 }
 
-// The Data Plane admits no Deployment before the Environment has a Runner.
-// Should Core ever record one, it refuses the adoption rather than declare
-// the state empty.
-func TestRunnerlessEnvironmentWithAnAdmittedDeploymentDoesNotAdopt(t *testing.T) {
-	db, native, admission := nativeTargetAdmissionFixture(t)
-	nativeFirstRules(t, db, admission.OrgID)
-	router := nativeFirstRouter(t, db, &hmessaging.RecordingPublisher{})
-	path := "/orgs/" + admission.OrgID + "/projects/project/envs"
-	created := decode[Environment](t, nativeFirstRequest(router, http.MethodPost, path, []byte(`{"id":"runnerless","env_type_id":"development"}`)), http.StatusCreated)
-	written := admission
-	written.EnvironmentUUID, written.NativeTarget = created.Uuid, nil
-	_, err := model.AuthorizeDeploymentAdmission(t.Context(), db, written)
-	require.NoError(t, err)
-	_, err = model.SettleDeploymentAdmission(t.Context(), db, written.OrgID, written.AdmissionID, written.ProjectUUID, written.EnvironmentUUID, written.RequestDigest, "succeeded")
-	require.NoError(t, err)
-	nativeFirstRules(t, db, admission.OrgID, model.RunnerRule{RunnerId: native.Id})
-	refused := nativeFirstRequest(router, http.MethodPost, path+"/runnerless/actions/refresh_runner", nil)
-	require.Equal(t, http.StatusConflict, refused.Code, refused.Body.String())
-	env, err := db.GetEnvironment(t.Context(), nil, admission.OrgID, "project", "runnerless", model.GetModeDefault)
-	require.NoError(t, err)
-	require.False(t, env.RunnerId.IsSet())
-	require.False(t, env.NativeFirstEligible)
+// The Data Plane records no Deployment before the Environment has a Runner.
+// Should Core hold one all the same, adopting would declare written state
+// empty, so it is refused. The dispatch of a plugin Deployment is recorded
+// before the Data Plane assigns the Runner, so an open one does not count.
+func TestRunnerlessEnvironmentAdoptsOnlyWithoutRecordedDeployments(t *testing.T) {
+	for _, trial := range []struct {
+		name   string
+		record func(t *testing.T, f custodyHandoff)
+		adopts bool
+	}{
+		{"admitted Deployment", func(t *testing.T, f custodyHandoff) { f.settleJobRunnerAdmission(t) }, false},
+		{"plugin Deployment", func(t *testing.T, f custodyHandoff) { f.completePluginDispatch(t, f.recordPluginDispatch(t)) }, false},
+		{"open plugin dispatch", func(t *testing.T, f custodyHandoff) { f.recordPluginDispatch(t) }, true},
+	} {
+		t.Run(trial.name, func(t *testing.T) {
+			f := custodyHandoffFixture(t)
+			f.exec(t, `UPDATE envs SET runner_id=NULL WHERE org_id=$1 AND uuid=$2`)
+			trial.record(t, f)
+			response := nativeFirstRequest(nativeFirstRouter(t, f.db, &hmessaging.RecordingPublisher{}), http.MethodPost,
+				"/orgs/"+f.request.OrgID+"/projects/project/envs/development/actions/refresh_runner", nil)
+			env := f.state(t).Environment
+			if trial.adopts {
+				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+				require.True(t, env.NativeFirstEligible)
+				return
+			}
+			require.Equal(t, http.StatusConflict, response.Code, response.Body.String())
+			require.Contains(t, response.Body.String(), "yet Core recorded a Deployment for it")
+			require.False(t, env.RunnerId.IsSet())
+			require.False(t, env.NativeFirstEligible)
+		})
+	}
 }
 
 func TestNativeFirstCreationRechecksDisabledRunnerAfterItsLock(t *testing.T) {

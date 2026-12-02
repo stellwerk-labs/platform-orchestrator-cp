@@ -36,6 +36,26 @@ func GetEnvironmentForRunnerAssignment(ctx context.Context, db Databaser, tx Tx,
 	return current, nil
 }
 
+// CheckNativeRunnerAdoption refuses to let the locked Environment, which never
+// had a Runner, adopt a native agent when Core holds a record that requires
+// its provider state all the same: an admission not sealed absent, or a plugin
+// Deployment dispatch that settled with an effect. The Data Plane produces
+// neither without a Runner. Both settle under the admission lock the caller
+// holds; the dispatch a plugin Deployment is being admitted for is still open.
+func CheckNativeRunnerAdoption(ctx context.Context, tx Tx, env *Environment) error {
+	var recorded bool
+	if err := tx.QueryRowContext(ctx, `SELECT
+ EXISTS(SELECT 1 FROM deployment_admission_guards WHERE org_id=$1 AND environment_uuid=$2 AND outcome IS DISTINCT FROM 'absent')
+ OR EXISTS(SELECT 1 FROM external_operation_dispatches WHERE org_id=$1 AND intent->>'environment_uuid'=$3 AND state='settled' AND completion->>'NoEffect'='false')`,
+		env.OrgId, env.Uuid, env.Uuid.String()).Scan(&recorded); err != nil {
+		return err
+	}
+	if recorded {
+		return NewErrConflict("the Environment never had a Runner, yet Core recorded a Deployment for it, so it cannot adopt a native agent with empty state")
+	}
+	return nil
+}
+
 // AdoptNativeRunner makes the locked Environment, which never had a Runner,
 // Native-first on the native agent runner, as if it were created now. The
 // Data Plane compiles a Deployment only after the Environment has a Runner,
