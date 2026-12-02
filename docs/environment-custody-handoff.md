@@ -26,7 +26,7 @@ refuses with `409` and the code of the first failed precondition:
 | Code | Precondition |
 | --- | --- |
 | `already_handed_over_differently` | The Environment and the hand-over ID have no other hand-over. |
-| `environment_not_active` | The Environment is active. |
+| `environment_not_active` | The Environment is active, or its deletion failed (`delete_failed`). |
 | `environment_already_native_first` | The Environment is not yet Native-first. |
 | `environment_busy` | No ordinary Deployment admission is unresolved. |
 | `plugin_operation_open` | No plugin Deployment dispatch is unresolved. |
