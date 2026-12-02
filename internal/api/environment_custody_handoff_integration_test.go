@@ -434,3 +434,39 @@ func TestEnvironmentCustodyHandoffAPI(t *testing.T) {
 	require.Equal(t, after, f.state(t))
 	require.Len(t, publisher.Messages(), 1)
 }
+
+// An admission that holds the Environment lock while the hand-over waits for
+// it commits first: the hand-over must then see its unsettled guard.
+func TestEnvironmentCustodyHandoffSeesAnAdmissionThatCommittedWhileItWaited(t *testing.T) {
+	f := custodyHandoffFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	// An admission takes the Environment lock, then the organization's provider
+	// lifecycle row. Holding that row keeps the admission inside its lock.
+	lifecycle, err := f.db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = lifecycle.Rollback() }()
+	var holder int
+	require.NoError(t, lifecycle.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&holder))
+	_, err = lifecycle.ExecContext(ctx, `INSERT INTO provider_lifecycle_epochs(org_id) VALUES($1) ON CONFLICT DO NOTHING`, f.request.OrgID)
+	require.NoError(t, err)
+	_, err = lifecycle.ExecContext(ctx, `SELECT epoch FROM provider_lifecycle_epochs WHERE org_id=$1 FOR UPDATE`, f.request.OrgID)
+	require.NoError(t, err)
+	admitted := make(chan error, 1)
+	go func() {
+		written := f.admission
+		written.NativeTarget = nil
+		_, err := model.AuthorizeDeploymentAdmission(ctx, f.db, written)
+		admitted <- err
+	}()
+	admission := waitFinalDeletionLock(t, f.db, holder, 0)
+	handedOver := make(chan error, 1)
+	go func() {
+		_, err := f.handOver(ctx, f.request)
+		handedOver <- err
+	}()
+	waitFinalDeletionLock(t, f.db, admission, admission)
+	require.NoError(t, lifecycle.Commit())
+	require.NoError(t, <-admitted)
+	requireConflictCode(t, <-handedOver, model.EnvironmentBusy)
+}
