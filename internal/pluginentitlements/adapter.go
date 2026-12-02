@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"time"
@@ -106,12 +107,13 @@ type BundleImport struct {
 
 // ImportBundle imports, in tx, every document that verifies on its own
 // signature and, for a grant, matches an exact binding of an installation
-// enabled for an organization. A rejected document is skipped with a
-// Diagnostic and never blocks the others; each document runs in its own
-// savepoint. Skipping is safe: an unverifiable revocation is no revocation,
-// and an unimported grant leaves its binding at its persisted, still
-// independently verified decision. Every import is monotonic. The error is
-// reserved for database failures.
+// enabled for an organization. A revocation snapshot is imported for every
+// installed plugin whose trust it verifies against. A rejected document is
+// skipped with a Diagnostic and never blocks the others; each document runs
+// in its own savepoint. Skipping is safe: an unverifiable revocation is no
+// revocation, and an unimported grant leaves its binding at its persisted,
+// still independently verified decision. Every import is monotonic. The
+// error is reserved for database failures.
 func (a *Adapter) ImportBundle(ctx context.Context, tx model.Tx, raw []byte, importer string) (BundleImport, error) {
 	result := BundleImport{Digest: sha256.Sum256(raw), Diagnostics: []Diagnostic{}}
 	if a == nil || a.db == nil {
@@ -128,12 +130,12 @@ func (a *Adapter) ImportBundle(ctx context.Context, tx model.Tx, raw []byte, imp
 		return result, nil
 	}
 	var installed installedTrust
-	if len(bundle.Grants) > 0 {
+	if len(bundle.Grants)+len(bundle.Revocations) > 0 {
 		if installed, err = a.installedTrust(ctx, tx); err != nil {
 			return result, err
 		}
 	}
-	grants, snapshots, rejected := verifyBundle(bundle, a.trust, a.mode, installed, a.now().UTC())
+	grants, snapshots, rejected := verifyBundle(bundle, a.mode, installed, a.now().UTC())
 	result.Diagnostics = append(result.Diagnostics, rejected...)
 	if len(grants)+len(snapshots) > 0 {
 		if err := model.LockPluginEntitlementImportTx(ctx, tx); err != nil {
@@ -154,16 +156,20 @@ func (a *Adapter) ImportBundle(ctx context.Context, tx model.Tx, raw []byte, imp
 		}
 	}
 	for _, snapshot := range snapshots {
-		imported, err := importDocument(ctx, tx, func() (bool, error) {
-			return model.ImportPluginEntitlementRevocations(ctx, a.db, tx, snapshot.Revocations, importer, bundle.Digest)
-		})
-		if err != nil {
-			if !isDocumentRejection(err) {
-				return result, err
+		counted := false
+		for _, plugin := range snapshot.plugins {
+			imported, err := importDocument(ctx, tx, func() (bool, error) {
+				return model.ImportPluginEntitlementRevocations(ctx, a.db, tx, plugin, snapshot.Revocations, importer, bundle.Digest)
+			})
+			if err != nil {
+				if !isDocumentRejection(err) {
+					return result, err
+				}
+				result.Diagnostics = append(result.Diagnostics, Diagnostic{DiagnosticRevocationsRejected, fmt.Sprintf("revocation snapshot %d was not imported for plugin %s: %v", snapshot.index, plugin, err)})
+			} else if imported && !counted {
+				counted = true
+				result.ImportedRevocations++
 			}
-			result.Diagnostics = append(result.Diagnostics, Diagnostic{DiagnosticRevocationsRejected, fmt.Sprintf("revocation snapshot %d was not imported: %v", snapshot.index, err)})
-		} else if imported {
-			result.ImportedRevocations++
 		}
 	}
 	return result, nil
@@ -199,17 +205,22 @@ type indexedGrant struct {
 	index int
 }
 
+// indexedRevocations is a verified snapshot with the installed plugins whose
+// trust it verifies against.
 type indexedRevocations struct {
 	entitlements.Revocations
-	index int
+	index   int
+	plugins []string
 }
 
 // verifyBundle checks signatures and bindings without writing anything and
 // returns the accepted documents in import order. A grant is verified with
-// the trust of its candidate binding's plugin, a revocation snapshot with
-// trust. The grant reason stays deliberately coarse: it says neither which
-// binding nor which check failed.
-func verifyBundle(bundle Bundle, trust entitlements.TrustStore, mode entitlements.TrustClass, installed installedTrust, now time.Time) ([]indexedGrant, []indexedRevocations, []Diagnostic) {
+// the trust of its candidate binding's plugin. A revocation snapshot is
+// verified separately with the trust of every installed plugin and accepted
+// for those whose trust it verifies against, so one plugin's issuer never
+// changes another plugin's revocation state. The grant reason stays
+// deliberately coarse: it says neither which binding nor which check failed.
+func verifyBundle(bundle Bundle, mode entitlements.TrustClass, installed installedTrust, now time.Time) ([]indexedGrant, []indexedRevocations, []Diagnostic) {
 	var diagnostics []Diagnostic
 	grants := make([]indexedGrant, 0, len(bundle.Grants))
 	for i, encoded := range bundle.Grants {
@@ -220,14 +231,26 @@ func verifyBundle(bundle Bundle, trust entitlements.TrustStore, mode entitlement
 		}
 		grants = append(grants, indexedGrant{verified, i})
 	}
+	plugins := slices.Sorted(maps.Keys(installed.trust))
 	snapshots := make([]indexedRevocations, 0, len(bundle.Revocations))
 	for i, encoded := range bundle.Revocations {
-		snapshot, err := entitlements.VerifyRevocations(encoded, trust, mode, now)
-		if err != nil {
-			diagnostics = append(diagnostics, Diagnostic{DiagnosticRevocationsRejected, fmt.Sprintf("revocation snapshot %d: %v", i, err)})
+		accepted := indexedRevocations{index: i}
+		refusal := errors.New("no plugin is installed")
+		for j, plugin := range plugins {
+			snapshot, err := entitlements.VerifyRevocations(encoded, installed.trust[plugin], mode, now)
+			if err != nil {
+				if j == 0 {
+					refusal = err
+				}
+				continue
+			}
+			accepted.Revocations, accepted.plugins = snapshot, append(accepted.plugins, plugin)
+		}
+		if len(accepted.plugins) == 0 {
+			diagnostics = append(diagnostics, Diagnostic{DiagnosticRevocationsRejected, fmt.Sprintf("revocation snapshot %d: %v", i, refusal)})
 			continue
 		}
-		snapshots = append(snapshots, indexedRevocations{snapshot, i})
+		snapshots = append(snapshots, accepted)
 	}
 	sort.Slice(grants, func(i, j int) bool {
 		left, right := grants[i], grants[j]
@@ -264,17 +287,20 @@ func matchGrant(encoded []byte, mode entitlements.TrustClass, installed installe
 }
 
 // installedTrust is what a bundle is verified against: the candidate
-// bindings of the installations and the trust each plugin's licences are
-// verified against, keyed by plugin ID.
+// bindings of the installations and the trust the licences of each plugin
+// with an installation that is not purged are verified against, keyed by
+// plugin ID.
 type installedTrust struct {
 	bindings []entitlements.Binding
 	trust    map[string]entitlements.TrustStore
 }
 
-// installedTrust returns, for every installation Core can serve whose
-// package requires an entitlement, the installation scope, which an
+// installedTrust returns the trust of every plugin with an installation that
+// is not purged, an uninstalled one included so that a reinstall keeps the
+// revocations imported meanwhile. For every installation Core can serve whose
+// package requires an entitlement it adds the installation scope, which an
 // installation-wide grant fits even before any organization is enabled, and
-// the binding of each organization enablement, with the trust of its plugin.
+// the binding of each organization enablement.
 func (a *Adapter) installedTrust(ctx context.Context, tx model.Tx) (installedTrust, error) {
 	installations, err := model.ListPluginInstallations(ctx, tx)
 	if err != nil {
@@ -282,9 +308,11 @@ func (a *Adapter) installedTrust(ctx context.Context, tx model.Tx) (installedTru
 	}
 	installed := installedTrust{bindings: []entitlements.Binding{}, trust: map[string]entitlements.TrustStore{}}
 	for _, installation := range installations {
-		switch installation.State {
-		case model.PluginInstallationInstalled, model.PluginInstallationActive, model.PluginInstallationDisabled:
-		default:
+		if installation.State == model.PluginInstallationPurged {
+			continue
+		}
+		installed.trust[installation.PluginID] = a.trust
+		if installation.State == model.PluginInstallationUninstalled {
 			continue
 		}
 		pkg, err := model.GetPluginPackage(ctx, tx, installation.PackageSHA256)
@@ -298,7 +326,6 @@ func (a *Adapter) installedTrust(ctx context.Context, tx model.Tx) (installedTru
 		if manifest.Entitlement == nil || manifest.Entitlement.Mode != plugins.EntitlementRequired {
 			continue
 		}
-		installed.trust[installation.PluginID] = a.trust
 		installed.bindings = append(installed.bindings, entitlements.Binding{PluginID: installation.PluginID, InstallationID: installation.InstallationID, DeclaredFeatures: slices.Clone(manifest.Entitlement.Features)})
 		for _, enablement := range installation.Organizations {
 			organization, err := a.db.GetOrg(ctx, tx, enablement.OrgID)

@@ -89,11 +89,13 @@ func entitlementBindingLock(ctx context.Context, tx Tx, binding entitlements.Bin
 	return err
 }
 
+// entitlementAudit records one entitlement event of binding, which names only
+// the plugin for a revocation snapshot.
 func entitlementAudit(ctx context.Context, db Databaser, tx Tx, issuer string, binding *entitlements.Binding, kind string, sequence int64, trustClass entitlements.TrustClass, importer string, sourceDigest [32]byte) error {
-	var installation, plugin any
-	var organization uuid.NullUUID
+	var installation, organization uuid.NullUUID
+	var plugin any
 	if binding != nil {
-		installation, organization, plugin = binding.InstallationID, organizationScope(binding.OrganizationID), binding.PluginID
+		installation, organization, plugin = uuid.NullUUID{UUID: binding.InstallationID, Valid: binding.InstallationID != uuid.Nil}, organizationScope(binding.OrganizationID), binding.PluginID
 	}
 	eventID := uuid.New()
 	if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_entitlement_audit_events(event_id,issuer,installation_uuid,plugin_id,organization_uuid,kind,sequence,trust_class,importer,source_digest)
@@ -216,13 +218,17 @@ func ImportPluginEntitlementGrant(ctx context.Context, db Databaser, optionalTx 
 	})
 }
 
-// ImportPluginEntitlementRevocations persists full signed snapshots and only
-// adds revocation rows. The issuer exclusive lock fences all forward decisions.
-func ImportPluginEntitlementRevocations(ctx context.Context, db Databaser, optionalTx Tx, snapshot entitlements.Revocations, importer string, sourceDigest [32]byte) (bool, error) {
+// ImportPluginEntitlementRevocations persists a full signed snapshot that
+// verified against the trust of plugin and only adds revocation rows of that
+// plugin. The plugin's revocation state is its own rows and the rows imported
+// before revocations were kept per plugin, which have the empty plugin ID: a
+// snapshot must not be older than either and must include every issuance
+// either revoked. The issuer exclusive lock fences all forward decisions.
+func ImportPluginEntitlementRevocations(ctx context.Context, db Databaser, optionalTx Tx, plugin string, snapshot entitlements.Revocations, importer string, sourceDigest [32]byte) (bool, error) {
 	if err := validEntitlementImport(snapshot.Envelope, snapshot.Digest, snapshot.Issuer, importer, sourceDigest, snapshot.TrustClass); err != nil {
 		return false, err
 	}
-	if snapshot.Sequence <= 0 || len(snapshot.KeyID) == 0 || len(snapshot.KeyID) > 64 {
+	if plugin == "" || snapshot.Sequence <= 0 || len(snapshot.KeyID) == 0 || len(snapshot.KeyID) > 64 {
 		return false, NewErrBadRequest("invalid verified revocation projection")
 	}
 	return inTransaction(ctx, db, optionalTx, func(tx Tx) (bool, error) {
@@ -235,7 +241,7 @@ func ImportPluginEntitlementRevocations(ctx context.Context, db Databaser, optio
 		}
 		var priorSequence int64
 		var priorDigest []byte
-		err = tx.QueryRowContext(ctx, `SELECT revocation_sequence,digest FROM plugin_entitlement_revocation_snapshots WHERE issuer=$1 ORDER BY revocation_sequence DESC LIMIT 1`, snapshot.Issuer).Scan(&priorSequence, &priorDigest)
+		err = tx.QueryRowContext(ctx, `SELECT revocation_sequence,digest FROM plugin_entitlement_revocation_snapshots WHERE plugin_id IN ($1,'') AND issuer=$2 ORDER BY revocation_sequence DESC LIMIT 1`, plugin, snapshot.Issuer).Scan(&priorSequence, &priorDigest)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return false, err
 		}
@@ -247,19 +253,19 @@ func ImportPluginEntitlementRevocations(ctx context.Context, db Databaser, optio
 				return false, nil
 			}
 		}
-		previous, err := tx.QueryContext(ctx, `SELECT issuance_id FROM plugin_entitlement_revocations WHERE issuer=$1`, snapshot.Issuer)
+		previous, err := tx.QueryContext(ctx, `SELECT issuance_id FROM plugin_entitlement_revocations WHERE plugin_id IN ($1,'') AND issuer=$2`, plugin, snapshot.Issuer)
 		if err != nil {
 			return false, err
 		}
 		defer func() { _ = previous.Close() }()
-		priorIDs := []uuid.UUID{}
+		priorIDs := map[uuid.UUID]bool{}
 		for previous.Next() {
 			var id uuid.UUID
 			if err := previous.Scan(&id); err != nil {
 				_ = previous.Close()
 				return false, err
 			}
-			priorIDs = append(priorIDs, id)
+			priorIDs[id] = true
 		}
 		err = previous.Err()
 		_ = previous.Close()
@@ -273,27 +279,26 @@ func ImportPluginEntitlementRevocations(ctx context.Context, db Databaser, optio
 			}
 			incoming[id] = true
 		}
-		for _, id := range priorIDs {
+		for id := range priorIDs {
 			if !incoming[id] {
 				return false, NewErrConflict("revocation snapshot must include all previously revoked issuances")
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_entitlement_revocation_snapshots(issuer,revocation_sequence,cose,digest,key_id,issued_at,trust_class,importer,source_digest) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, snapshot.Issuer, snapshot.Sequence, snapshot.Envelope, snapshot.Digest[:], snapshot.KeyID, time.Unix(snapshot.IssuedAt, 0).UTC(), snapshot.TrustClass, importer, sourceDigest[:]); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_entitlement_revocation_snapshots(plugin_id,issuer,revocation_sequence,cose,digest,key_id,issued_at,trust_class,importer,source_digest) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, plugin, snapshot.Issuer, snapshot.Sequence, snapshot.Envelope, snapshot.Digest[:], snapshot.KeyID, time.Unix(snapshot.IssuedAt, 0).UTC(), snapshot.TrustClass, importer, sourceDigest[:]); err != nil {
 			return false, err
 		}
 		newIDs := make([]string, 0, len(snapshot.IssuanceIDs))
 		for _, id := range snapshot.IssuanceIDs {
-			var inserted uuid.UUID
-			err := tx.QueryRowContext(ctx, `INSERT INTO plugin_entitlement_revocations(issuer,issuance_id,first_snapshot_sequence,revoked_at) VALUES($1,$2,$3,$4) ON CONFLICT (issuer,issuance_id) DO NOTHING RETURNING issuance_id`, snapshot.Issuer, id, snapshot.Sequence, time.Unix(snapshot.IssuedAt, 0).UTC()).Scan(&inserted)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			if priorIDs[id] {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_entitlement_revocations(plugin_id,issuer,issuance_id,first_snapshot_sequence,revoked_at) VALUES($1,$2,$3,$4,$5)`, plugin, snapshot.Issuer, id, snapshot.Sequence, time.Unix(snapshot.IssuedAt, 0).UTC()); err != nil {
 				return false, err
 			}
-			if err == nil {
-				newIDs = append(newIDs, inserted.String())
-			}
+			newIDs = append(newIDs, id.String())
 		}
 		if len(newIDs) > 0 {
-			rows, err := tx.QueryContext(ctx, `SELECT installation_uuid,plugin_id,organization_uuid FROM plugin_entitlement_bindings WHERE issuer=$1 AND issuance_id=ANY($2::uuid[]) ORDER BY installation_uuid::text COLLATE "C",plugin_id COLLATE "C",organization_uuid::text COLLATE "C"`, snapshot.Issuer, pq.Array(newIDs))
+			rows, err := tx.QueryContext(ctx, `SELECT installation_uuid,plugin_id,organization_uuid FROM plugin_entitlement_bindings WHERE plugin_id=$1 AND issuer=$2 AND issuance_id=ANY($3::uuid[]) ORDER BY installation_uuid::text COLLATE "C",plugin_id COLLATE "C",organization_uuid::text COLLATE "C"`, plugin, snapshot.Issuer, pq.Array(newIDs))
 			if err != nil {
 				return false, err
 			}
@@ -323,7 +328,7 @@ func ImportPluginEntitlementRevocations(ctx context.Context, db Databaser, optio
 				}
 			}
 		}
-		if err := entitlementAudit(ctx, db, tx, snapshot.Issuer, nil, "revocations_imported", snapshot.Sequence, snapshot.TrustClass, importer, sourceDigest); err != nil {
+		if err := entitlementAudit(ctx, db, tx, snapshot.Issuer, &entitlements.Binding{PluginID: plugin}, "revocations_imported", snapshot.Sequence, snapshot.TrustClass, importer, sourceDigest); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -427,7 +432,7 @@ func decidePluginGrantTx(ctx context.Context, db Databaser, tx Tx, binding entit
 	verified, trustErr := verify(raw, effectiveNow)
 	trusted := stored.trusts(verified, trustErr)
 	var revoked bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM plugin_entitlement_revocations WHERE issuer=$1 AND issuance_id=$2)`, issuer, issuanceID).Scan(&revoked); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM plugin_entitlement_revocations WHERE plugin_id IN ($1,'') AND issuer=$2 AND issuance_id=$3)`, binding.PluginID, issuer, issuanceID).Scan(&revoked); err != nil {
 		return decision, err
 	}
 	decision.State = grantState(verified, trusted, revoked, effectiveNow)

@@ -86,7 +86,7 @@ func PluginEntitlementFallback(organizationState, installationState string) bool
 func PluginEntitlementGrantStatuses(ctx context.Context, tx Tx, installation uuid.UUID, plugin string, now time.Time, verify PluginGrantVerifierFor) (map[string]PluginEntitlementGrantStatus, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT COALESCE(o.id,''), b.organization_uuid, b.issuer, b.issuance_id, b.grant_sequence, b.evaluated_through,
 			g.cose, g.digest, g.features, g.limits, g.trust_class, g.not_before, g.expires_at, g.grace_until,
-			EXISTS (SELECT 1 FROM plugin_entitlement_revocations r WHERE r.issuer=b.issuer AND r.issuance_id=b.issuance_id)
+			EXISTS (SELECT 1 FROM plugin_entitlement_revocations r WHERE r.plugin_id IN (b.plugin_id,'') AND r.issuer=b.issuer AND r.issuance_id=b.issuance_id)
 		FROM plugin_entitlement_bindings b JOIN plugin_entitlement_grants g ON g.issuer=b.issuer AND g.issuance_id=b.issuance_id
 		LEFT JOIN orgs o ON o.uuid=b.organization_uuid
 		WHERE b.installation_uuid=$1 AND b.plugin_id=$2`, installation, plugin)

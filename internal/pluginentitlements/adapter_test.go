@@ -60,6 +60,52 @@ func (s signer) sign(t *testing.T, binding entitlements.Binding, class entitleme
 	return raw
 }
 
+// revoke builds a real COSE_Sign1 revocation snapshot of issuer.example.
+func (s signer) revoke(t *testing.T, sequence uint64, revoked ...uuid.UUID) []byte {
+	t.Helper()
+	mode, err := cbor.CoreDetEncOptions().EncMode()
+	require.NoError(t, err)
+	ids := make([][]byte, 0, len(revoked))
+	for _, id := range revoked {
+		ids = append(ids, id[:])
+	}
+	payload, err := mode.Marshal(map[uint64]any{1: uint64(1), 2: "revocations", 3: "issuer.example", 4: sequence, 5: uint64(testNow - 10), 6: ids, 7: string(entitlements.Production)})
+	require.NoError(t, err)
+	protected, err := mode.Marshal(map[int]any{1: -8, 4: s.kid})
+	require.NoError(t, err)
+	toSign, err := mode.Marshal([]any{"Signature1", protected, []byte{}, payload})
+	require.NoError(t, err)
+	raw, err := mode.Marshal(cbor.Tag{Number: 18, Content: []any{protected, map[int]any{}, payload, ed25519.Sign(s.private, toSign)}})
+	require.NoError(t, err)
+	return raw
+}
+
+// Plugins may trust different keys under one issuer ID, as a partner package
+// that reuses an issuer ID does. A snapshot counts only for the plugins whose
+// own trust verifies it, so the partner's issuer can neither revoke another
+// plugin's grants nor make its later snapshots stale.
+func TestRevocationSnapshotAppliesOnlyToPluginsWhoseTrustVerifiesIt(t *testing.T) {
+	ours, ourKey := newSigner(t, "our-key")
+	partner, partnerKey := newSigner(t, "partner-key")
+	trust := func(plugin string, kid []byte, public ed25519.PublicKey) entitlements.TrustStore {
+		return entitlements.TrustStore{Class: entitlements.Production, Issuers: []entitlements.Issuer{{
+			ID: "issuer.example", PluginIDs: []string{plugin},
+			Keys: []entitlements.Key{{ID: kid, PublicKey: public, Purposes: []entitlements.Purpose{entitlements.RevocationPurpose}}},
+		}}}
+	}
+	installed := installedTrust{trust: map[string]entitlements.TrustStore{
+		testPlugin:            trust(testPlugin, ours.kid, ourKey),
+		"dev.example.drift":   trust("dev.example.drift", ours.kid, ourKey),
+		"dev.example.partner": trust("dev.example.partner", partner.kid, partnerKey),
+	}}
+	bundle := Bundle{Revocations: [][]byte{partner.revoke(t, 9, uuid.New()), ours.revoke(t, 2, uuid.New())}}
+	_, snapshots, diagnostics := verifyBundle(bundle, entitlements.Production, installed, time.Unix(testNow, 0).UTC())
+	require.Empty(t, diagnostics)
+	require.Len(t, snapshots, 2)
+	applies := map[int64][]string{snapshots[0].Sequence: snapshots[0].plugins, snapshots[1].Sequence: snapshots[1].plugins}
+	require.Equal(t, map[int64][]string{9: {"dev.example.partner"}, 2: {"dev.example.drift", testPlugin}}, applies)
+}
+
 // Each of these rejections used to stop Core at start-up. Now each skips only
 // its own document, and the valid grant beside them is still accepted.
 func TestVerifyBundleSkipsOnlyRejectedDocuments(t *testing.T) {
@@ -89,7 +135,7 @@ func TestVerifyBundleSkipsOnlyRejectedDocuments(t *testing.T) {
 		},
 		Revocations: [][]byte{{0xd2, 0x80}},
 	}
-	grants, snapshots, diagnostics := verifyBundle(bundle, trust, entitlements.Production, installedTrust{bindings: []entitlements.Binding{installed}, trust: map[string]entitlements.TrustStore{testPlugin: trust}}, now)
+	grants, snapshots, diagnostics := verifyBundle(bundle, entitlements.Production, installedTrust{bindings: []entitlements.Binding{installed}, trust: map[string]entitlements.TrustStore{testPlugin: trust}}, now)
 
 	require.Len(t, grants, 1)
 	require.Equal(t, 0, grants[0].index)
@@ -112,7 +158,7 @@ func TestVerifyBundleWithoutInstalledBindingRejectsEveryGrant(t *testing.T) {
 		Keys: []entitlements.Key{{ID: pinned.kid, PublicKey: public, Purposes: []entitlements.Purpose{entitlements.GrantPurpose}}},
 	}}}
 	removed := entitlements.Binding{PluginID: testPlugin, InstallationID: uuid.New(), OrganizationID: uuid.New(), DeclaredFeatures: []string{"feature-a"}}
-	grants, _, diagnostics := verifyBundle(Bundle{Grants: [][]byte{pinned.sign(t, removed, entitlements.Production)}}, trust, entitlements.Production, installedTrust{}, now)
+	grants, _, diagnostics := verifyBundle(Bundle{Grants: [][]byte{pinned.sign(t, removed, entitlements.Production)}}, entitlements.Production, installedTrust{trust: map[string]entitlements.TrustStore{testPlugin: trust}}, now)
 	require.Empty(t, grants)
 	require.Equal(t, []Diagnostic{{DiagnosticGrantRejected, "grant 0 is invalid or has no exact installed binding"}}, diagnostics)
 }

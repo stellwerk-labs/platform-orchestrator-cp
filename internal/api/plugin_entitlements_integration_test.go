@@ -195,6 +195,19 @@ func (f *pluginEntitlementAPIFixture) bundle(t *testing.T, grants ...[]byte) []b
 	return raw
 }
 
+// revocationBundle encodes signed revocation snapshots as an offline
+// entitlement bundle.
+func (f *pluginEntitlementAPIFixture) revocationBundle(t *testing.T, snapshots ...entitlements.Revocations) []byte {
+	t.Helper()
+	encoded := []string{}
+	for _, snapshot := range snapshots {
+		encoded = append(encoded, base64.RawURLEncoding.EncodeToString(snapshot.Envelope))
+	}
+	raw, err := json.Marshal(map[string]any{"schema_version": 1, "grants": []string{}, "revocations": encoded})
+	require.NoError(t, err)
+	return raw
+}
+
 func (f *pluginEntitlementAPIFixture) signRevocation(t *testing.T, issuance uuid.UUID) entitlements.Revocations {
 	t.Helper()
 	if f.base < 0 {
@@ -295,7 +308,7 @@ func TestPluginEffectDatabaseSerializesRevocationWithBusinessCommit(t *testing.T
 	snapshot := f.signRevocation(t, f.grant.IssuanceID)
 	done := make(chan error, 1)
 	go func() {
-		_, importErr := model.ImportPluginEntitlementRevocations(context.Background(), f.db, nil, snapshot, "internal_system", sha256.Sum256([]byte("operator-file")))
+		_, importErr := model.ImportPluginEntitlementRevocations(context.Background(), f.db, nil, f.item.ID, snapshot, "internal_system", sha256.Sum256([]byte("operator-file")))
 		done <- importErr
 	}()
 	select {
