@@ -682,12 +682,18 @@ func (s *Server) environmentRunner(ctx context.Context, tx model.Tx, env *model.
 	if len(runners) == 0 {
 		return "", model.NewErrConflict("no matching runner found for the supplied environment")
 	}
-	if !env.NativeFirstEligible {
-		return runners[0].Rule.RunnerId, nil
-	}
 	selected, err := s.nativeFirstEnvironmentRunner(ctx, tx, env.OrgId, env.ProjectId, env.EnvTypeId)
 	if err != nil {
 		return "", err
+	}
+	if !env.NativeFirstEligible {
+		// Assigned the agent, the Environment could neither deploy nor be
+		// handed over: the agent cannot continue another Runner's state.
+		if selected != nil && env.RunnerId.IsSet() {
+			return "", model.NewErrConflict(fmt.Sprintf("Environment '%s' keeps Runner '%s' until it is handed over to the native agent '%s' its Runner rules select: octl environments hand-over-runner %s %s --runner %s --reason <text>",
+				env.Id, env.RunnerId.Must(), selected.Id, env.ProjectId, env.Id, selected.Id))
+		}
+		return runners[0].Rule.RunnerId, nil
 	}
 	if selected == nil {
 		return "", model.NewErrConflict("Native-first Environment requires a Native Runner; explicit custody handoff is required")

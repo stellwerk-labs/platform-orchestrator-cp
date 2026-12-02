@@ -285,6 +285,29 @@ func TestNativeFirstAbsenceDoesNotClaimCustody(t *testing.T) {
 	require.True(t, env.NativeFirstEligible)
 }
 
+// The agent cannot continue a job Runner's state, so only the hand-over may
+// move a job Environment to it.
+func TestRefreshRunnerRefusesNativeAgentForJobEnvironment(t *testing.T) {
+	f := custodyHandoffFixture(t)
+	router := nativeFirstRouter(t, f.db, &hmessaging.RecordingPublisher{})
+	refresh := func() *httptest.ResponseRecorder {
+		return nativeFirstRequest(router, http.MethodPost, "/orgs/"+f.request.OrgID+"/projects/project/envs/development/actions/refresh_runner", nil)
+	}
+	before := f.state(t)
+	refused := refresh()
+	require.Equal(t, http.StatusConflict, refused.Code, refused.Body.String())
+	require.Contains(t, refused.Body.String(), "octl environments hand-over-runner project development --runner "+f.native.Id)
+	require.Equal(t, before, f.state(t))
+
+	other := nativeFirstExtraRunner(t, f.db, f.request.OrgID, "other_pool", false)
+	nativeFirstRules(t, f.db, f.request.OrgID, model.RunnerRule{RunnerId: other.Id})
+	moved := refresh()
+	require.Equal(t, http.StatusOK, moved.Code, moved.Body.String())
+	env := f.state(t).Environment
+	require.Equal(t, other.Id, env.RunnerId.Must())
+	require.False(t, env.NativeFirstEligible)
+}
+
 func TestNativeFirstCreationRechecksDisabledRunnerAfterItsLock(t *testing.T) {
 	db, runner, a := nativeTargetAdmissionFixture(t)
 	nativeFirstRules(t, db, a.OrgID, model.RunnerRule{RunnerId: runner.Id})
