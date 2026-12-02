@@ -7,9 +7,13 @@ import (
 
 var ErrInstallationMaintenance = errors.New("installation maintenance pauses new plugin effects")
 
+// InstallationMaintenance mirrors the Data Plane's installation settings.
+// The Data Plane advances the revision on every change and stays the
+// authority; a Data Plane that predates job Runner retirement reads as false.
 type InstallationMaintenance struct {
-	Revision int64 `json:"revision"`
-	Enabled  bool  `json:"enabled"`
+	Revision          int64 `json:"revision"`
+	Enabled           bool  `json:"enabled"`
+	JobRunnersRetired bool  `json:"job_runners_retired"`
 }
 
 func ReadInstallationMaintenance(ctx context.Context, db Databaser) (InstallationMaintenance, error) {
@@ -19,7 +23,7 @@ func ReadInstallationMaintenance(ctx context.Context, db Databaser) (Installatio
 	}
 	defer func() { _ = tx.Rollback() }()
 	var value InstallationMaintenance
-	err = tx.QueryRowContext(ctx, `SELECT revision,enabled FROM installation_maintenance WHERE singleton`).Scan(&value.Revision, &value.Enabled)
+	err = tx.QueryRowContext(ctx, `SELECT revision,enabled,job_runners_retired FROM installation_maintenance WHERE singleton`).Scan(&value.Revision, &value.Enabled, &value.JobRunnersRetired)
 	return value, err
 }
 
@@ -42,14 +46,14 @@ func ApplyInstallationMaintenance(ctx context.Context, db Databaser, desired Ins
 	}
 	defer func() { _ = tx.Rollback() }()
 	current = InstallationMaintenance{}
-	if err = tx.QueryRowContext(ctx, `SELECT revision,enabled FROM installation_maintenance WHERE singleton FOR UPDATE`).Scan(&current.Revision, &current.Enabled); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT revision,enabled,job_runners_retired FROM installation_maintenance WHERE singleton FOR UPDATE`).Scan(&current.Revision, &current.Enabled, &current.JobRunnersRetired); err != nil {
 		return err
 	}
-	if desired.Revision < current.Revision || desired.Revision == current.Revision && desired.Enabled != current.Enabled {
+	if desired.Revision < current.Revision || desired.Revision == current.Revision && desired != current {
 		return errors.New("maintenance revision changed")
 	}
 	if desired.Revision > current.Revision {
-		if _, err = tx.ExecContext(ctx, `UPDATE installation_maintenance SET revision=$1,enabled=$2 WHERE singleton`, desired.Revision, desired.Enabled); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE installation_maintenance SET revision=$1,enabled=$2,job_runners_retired=$3 WHERE singleton`, desired.Revision, desired.Enabled, desired.JobRunnersRetired); err != nil {
 			return err
 		}
 	}

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -182,6 +183,38 @@ func TestMaintenanceReportsRequireEveryCountField(t *testing.T) {
 	defer peer.Close()
 	var report pluginMaintenanceReport
 	require.Error(t, readMaintenanceJSON(t.Context(), peer.Client(), peer.URL, false, &report, "revision", "enabled", "unresolved", "parked"))
+}
+
+// Core mirrors the Data Plane's job Runner retirement with the revision it
+// belongs to. A Data Plane that predates the setting reads as not retired.
+func TestInstallationMaintenanceMirrorsJobRunnerRetirement(t *testing.T) {
+	db := pluginTestDatabase(t)
+	var reply atomic.Pointer[string]
+	dataPlane := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(*reply.Load()))
+	}))
+	defer dataPlane.Close()
+	server := Server{Database: db, MaintenanceDataPlaneURL: dataPlane.URL}
+	mirror := func(settings string) error {
+		t.Helper()
+		body := `{` + settings + `,"executing_deployments":0,"queued_deployments":0,"runner_reservations":0,"unsettled_admissions":0,"executing_observations":0}`
+		reply.Store(&body)
+		return server.ReconcileInstallationMaintenance(t.Context())
+	}
+	mirrored := func() model.InstallationMaintenance {
+		t.Helper()
+		value, err := model.ReadInstallationMaintenance(t.Context(), db)
+		require.NoError(t, err)
+		return value
+	}
+
+	require.NoError(t, mirror(`"revision":1,"enabled":false`))
+	require.Equal(t, model.InstallationMaintenance{Revision: 1}, mirrored())
+	require.NoError(t, mirror(`"revision":2,"enabled":false,"job_runners_retired":true`))
+	retired := model.InstallationMaintenance{Revision: 2, JobRunnersRetired: true}
+	require.Equal(t, retired, mirrored())
+	require.ErrorContains(t, mirror(`"revision":2,"enabled":false,"job_runners_retired":false`), "maintenance revision changed")
+	require.Equal(t, retired, mirrored())
 }
 
 func TestMaintenanceReadinessRefusesInventoryChangeDuringReports(t *testing.T) {

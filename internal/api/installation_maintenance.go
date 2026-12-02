@@ -102,6 +102,7 @@ func (s *Server) maintenanceDesired(ctx context.Context) (maintenanceDP, error) 
 	if s.MaintenanceDataPlaneURL == "" {
 		return value, errors.New("maintenance source unavailable")
 	}
+	// job_runners_retired is optional: a Data Plane from before it never retired job Runners.
 	err := readMaintenanceJSON(ctx, s.MaintenanceHTTPClient, strings.TrimSuffix(s.MaintenanceDataPlaneURL, "/")+"/internal/installation-maintenance", true, &value, "revision", "enabled", "executing_deployments", "queued_deployments", "runner_reservations", "unsettled_admissions", "executing_observations")
 	if err != nil {
 		return value, err

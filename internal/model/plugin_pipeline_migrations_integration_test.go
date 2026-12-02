@@ -81,7 +81,7 @@ func TestPluginPipelineMigrationHistories(t *testing.T) {
 				require.Positive(t, count)
 			}
 			versions := appliedMigrations(t, sqlDB)
-			require.Equal(t, int64(66), versions[len(versions)-1], fmt.Sprint(versions))
+			require.Equal(t, int64(69), versions[len(versions)-1], fmt.Sprint(versions))
 		})
 	}
 }
