@@ -80,6 +80,31 @@ func TestRetiredJobRunnersLetAnEnvironmentReturnToItsStateWriter(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// After the switch a job Runner's state configuration only decides whether
+// its Environments can be handed over, so it cannot change; the rest of the
+// Runner can, and it can be deleted.
+func TestRetiredJobRunnerKeepsItsStateConfiguration(t *testing.T) {
+	f := custodyHandoffFixture(t)
+	spare := nativeFirstExtraRunner(t, f.db, f.request.OrgID, "spare_pool", false)
+	router := nativeFirstRouter(t, f.db, &hmessaging.RecordingPublisher{})
+	update := func(runner, body string) *httptest.ResponseRecorder {
+		return nativeFirstRequest(router, http.MethodPatch, "/orgs/"+f.request.OrgID+"/runners/"+runner, []byte(body))
+	}
+	moved := `{"state_storage_configuration":{"type":"s3","bucket":"moved-states"}}`
+	require.Equal(t, http.StatusOK, update(spare.Id, moved).Code)
+
+	require.NoError(t, model.ApplyInstallationMaintenance(t.Context(), f.db, model.InstallationMaintenance{Revision: 1, JobRunnersRetired: true}))
+	requireErrorCode(t, update(f.legacy.Id, moved), http.StatusConflict, model.JobRunnerRetired)
+	unchanged := update(f.legacy.Id, `{"description":"Retired","state_storage_configuration":{"type":"s3","bucket":"owned-states"}}`)
+	require.Equal(t, http.StatusOK, unchanged.Code, unchanged.Body.String())
+	legacy, err := f.db.GetRunner(t.Context(), nil, f.request.OrgID, f.legacy.Id, model.GetModeDefault)
+	require.NoError(t, err)
+	require.Equal(t, "Retired", legacy.Description.Must())
+	require.Equal(t, f.legacy.StateStorageConfiguration, legacy.StateStorageConfiguration)
+	deleted := nativeFirstRequest(router, http.MethodDelete, "/orgs/"+f.request.OrgID+"/runners/"+spare.Id, nil)
+	require.Equal(t, http.StatusNoContent, deleted.Code, deleted.Body.String())
+}
+
 func TestJobRunnerRetirementPreview(t *testing.T) {
 	f := custodyHandoffFixture(t)
 	nativeFirstCreatedEnvironment(t, f.db, f.native, "native-first")
