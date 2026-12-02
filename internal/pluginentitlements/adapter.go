@@ -240,12 +240,12 @@ func verifyBundle(bundle Bundle, mode entitlements.TrustClass, installed install
 		}
 		grants = append(grants, indexedGrant{verified, i})
 	}
-	plugins := slices.Sorted(maps.Keys(installed.trust))
+	pluginIDs := slices.Sorted(maps.Keys(installed.trust))
 	snapshots := make([]indexedRevocations, 0, len(bundle.Revocations))
 	for i, encoded := range bundle.Revocations {
 		accepted := indexedRevocations{index: i}
 		refusal := errors.New("no plugin is installed")
-		for j, plugin := range plugins {
+		for j, plugin := range pluginIDs {
 			snapshot, err := entitlements.VerifyRevocations(encoded, installed.trust[plugin], mode, now)
 			if err != nil {
 				if j == 0 {
