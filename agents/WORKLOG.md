@@ -224,3 +224,31 @@ See DECISIONS.md and LEARNINGS.md.
 - A test keeps a real admission inside the Environment lock while the hand-over waits and requires `environment_busy` once it commits; it fails if the busy check runs before the lock, which the earlier lock test did not catch.
 - `Runner.StateStorageDigest` replaces four copies of marshal, digest and type check; decisions unchanged.
 - Validated against a disposable PostgreSQL and Vault: the touched model and api integration tests, unit tests and the CI-pinned lint (v2.14.0). See LEARNINGS.md.
+
+## 2026-12-02: Job Runner retirement (Control Plane)
+
+Design: `claude/ABLOESUNG-ENTWURF-2026-12-02.md`, section 3 "CP". See
+DECISIONS.md and LEARNINGS.md of the same date.
+
+- `refresh_runner` decides in one switch (`environmentRunner`): Native-first,
+  job Runner, hand-over required (409 with `octl environments hand-over-runner`)
+  and adoption, where an Environment that never had a Runner becomes
+  Native-first on its native agent with known-empty state, refused when Core
+  holds an admission not sealed absent or a dispatch settled with an effect.
+- The hand-over accepts `delete_failed`.
+- Schema 69 mirrors `job_runners_retired` from the Data Plane; the mirror loop
+  runs without the plugin host; the plugin maintenance report names its own
+  fields.
+- With the mirror set, registering a non-native Runner and assigning a job
+  Runner answer 409 `job_runner_retired`.
+- `GET /platform-settings/job-runners` previews the job Runners and the
+  Environments that are not Native-first, per organization.
+- A fresh clean-code review led to the flat switch, the explicit adoption
+  check (without its "any dispatch" variant), one retirement file, and a
+  Runner-less Environment in the refusal test.
+- Every new test was made to fail by breaking its production line once.
+- Validated: `make generate` without drift, `make test-unit`, golangci-lint
+  v2.14.0, `go vet`, the model and api integration packages against a
+  disposable PostgreSQL and Vault, and `make test-integration-postgres`.
+- Not built here: the Data Plane setting, refusal and e2e test, the CLI, the
+  Console and the chart routes.

@@ -134,6 +134,11 @@ its exact installation/package identity, applied revision and unresolved/parked
 counts at `GET /v1/maintenance`. Missing or incompatible reports prevent readiness.
 The typed boundary is documented in `openapi/installation-maintenance.yaml`.
 
+The same mirror carries the Data Plane's one-way job Runner retirement. Core
+refuses to register or assign job Runners once it is set, and
+`GET /platform-settings/job-runners` (`platform_settings_read`) lists what is
+left to hand over; see `docs/environment-custody-handoff.md`.
+
 ## PostgreSQL transport security
 
 Set `DATABASE_SSLMODE=require` to require an encrypted PostgreSQL connection.

@@ -69,8 +69,41 @@ Native-first and whose rules select a Native Runner, it does not:
   Native-first on it as if it were created now, and its provider state counts
   as known empty. The Data Plane compiles a Deployment only after the
   Environment has a Runner, and no writer removes one, so nothing can have run
-  there. Should Core hold a non-absent admission for it all the same, the
-  adoption is refused.
+  there. Should Core hold a record that requires its state all the same, an
+  admission not sealed absent or a plugin Deployment dispatch settled with an
+  effect, the adoption is refused. An open dispatch does not count: Core
+  records a plugin Deployment's dispatch before the Data Plane assigns the
+  Runner.
 
 `?dry_run=true` answers the same without writing. Rules that tie a job Runner
 and a Native Runner at the same specificity are ambiguous and refused.
+
+## Retiring job Runners
+
+An installation operator retires job Runners, every Runner type except
+`native-agent`, once and for good in the Data Plane's deployment settings
+(`job_runners_retired` on `/platform-settings/deployments`). The Data Plane
+refuses every new Deployment on a job Runner from then on. Core mirrors the
+setting with the maintenance revision from `/internal/installation-maintenance`
+every 2 seconds, with or without the plugin host, and a Data Plane that does
+not send the field reads as not retired. The mirror can lag only on the
+permissive side; the Data Plane stays the authority.
+
+Once the mirror says retired, Core refuses with `409` and code
+`job_runner_retired`:
+
+- registering a Runner of any type but `native-agent`;
+- `refresh_runner` when the rules select a job Runner, which is also what the
+  Data Plane meets when an Environment without a Runner deploys.
+
+Updating and deleting Runners and Runner rules stay allowed; deleting the job
+Runners is the last step. The hand-over keeps working after the switch, also
+for an Environment whose deletion failed.
+
+`GET /platform-settings/job-runners` previews what the retirement leaves. It
+requires `platform_settings_read` and lists, for each organization, its job
+Runners with the number of Environments assigned to each, and every
+Environment that is not Native-first: without a Runner (`runner_id: null`) it
+adopts its Native Runner on its next deploy, with one it needs a hand-over. The
+checks for a single Environment stay the hand-over's dry run and
+`refresh_runner?dry_run=true`. See `openapi/installation-maintenance.yaml`.

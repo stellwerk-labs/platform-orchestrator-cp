@@ -103,3 +103,57 @@ no hand-back. The Native checks start at the record instead of rewriting history
   copied.
 - `LEGACY_RUNNER_RETIREMENT_ENABLED` does not exist (`config.go:8` is the Provider
   retirement switch). Creating a new operator switch is left for a decision.
+
+## 2026-12-02: Retiring job Runners in Core
+
+The owner retires every Runner type except `native-agent`, once and for good,
+through a setting in the Data Plane's deployment settings (not the chart, not
+an environment variable). Afterwards job Runners do not exist for the
+installation, the hand-over keeps working, and the next release deletes the job
+Runner code, so Core adds as little as possible. Design:
+`claude/ABLOESUNG-ENTWURF-2026-12-02.md`, section 3 "CP"; its four open
+decisions were accepted as recommended.
+
+- Core mirrors `job_runners_retired` in its maintenance mirror (schema 69),
+  learned with the revision from `/internal/installation-maintenance`. A missing
+  field reads as false, so an older Data Plane never retires anything in Core.
+  The mirror loop now runs without the plugin host. The mirror lags only on the
+  permissive side; the Data Plane is the one refusal that matters.
+- Core refuses with `job_runner_retired` at exactly two points: registering a
+  non-native Runner (before any secret reaches Vault) and `refresh_runner`
+  choosing a job Runner. Updates, deletes and rules stay allowed.
+- The mirror is read through `Databaser.JobRunnersRetired(ctx, optionalTx)`, not
+  through `ReadInstallationMaintenance`: refresh_runner already holds a
+  transaction, and a second one from the same pool can deadlock under
+  `MaxOpenConns`; the mock-based unit tests also stub a Databaser method.
+- `refresh_runner` no longer moves an Environment that has a Runner onto a
+  native agent (it answers 409 with the hand-over command), and an Environment
+  that never had a Runner adopts the agent as if created now
+  (`native_first_eligible`, `provider_state_required=false`). Adoption is safe
+  because the Data Plane compiles a Deployment only after refresh_runner gave
+  the Environment a Runner, no writer clears `runner_id` (COALESCE, hand-over,
+  insert) and a referenced Runner cannot be deleted. As a net, adoption is
+  refused when Core holds a record that requires the state: an admission not
+  sealed absent, or a plugin dispatch settled with an effect (the two writers
+  of `provider_state_required=true`). An open dispatch does not count, because
+  Core records a plugin Deployment's dispatch before the Data Plane calls
+  refresh_runner. Both records settle under the Environment admission lock,
+  which adoption therefore takes. The review asked to block on any dispatch;
+  that would have refused the adoption a Rollouts Deployment triggers.
+- Refresh refusals keep the generic `HTTP-409` code except `job_runner_retired`:
+  the design defines no code for "hand over first", and the message names the
+  command. The preview keeps the design's grouping by organization, which the
+  Console and octl render; the review suggested flat lists.
+- The hand-over accepts `delete_failed`, so an Environment whose destroy the
+  retired job Runner cannot run is handed over and deleted again.
+- The plugin maintenance report names its own revision and enabled fields
+  instead of embedding the mirror struct, so plugins neither receive the new
+  field nor report it back as false in maintenance-status.
+- The preview `GET /platform-settings/job-runners` is a Core read next to
+  maintenance-status (`platform_settings_read`, `no-store`, one repeatable-read
+  snapshot, 1000 rows per list, `truncated`).
+- Migration 69 leaves a gap after 66 on purpose: licence trust owns 67 and 68.
+  goose and Core's version guard accept gaps; `TestPluginPipelineMigrationHistories`
+  pins the latest version, now 69.
+- No release note: release notes are written per version at release time and
+  the hand-over added none either.

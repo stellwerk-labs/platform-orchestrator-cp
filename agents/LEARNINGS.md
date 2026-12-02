@@ -106,3 +106,26 @@ dispatches before it.
 ## 2026-12-02: A lock test must let the holder write
 
 `TestEnvironmentCustodyHandoffWaitsForTheAdmissionLock` held the lock but wrote nothing, so it passed even with the busy check before the lock. Hold a real writer inside the lock (here by holding the provider lifecycle row it takes next) and assert on what it wrote.
+
+## 2026-12-02: Job Runner retirement
+
+- `refresh_runner`'s dry run is `?dry_run=true`; `?dryRun=true` is ignored and
+  writes. The design and some notes spell it `dryRun`.
+- Reading in a second transaction while holding one (`ReadInstallationMaintenance`
+  inside a request transaction) can exhaust the pool; add a Databaser method with
+  `optionalTx` instead. `MockServer` then needs an `AnyTimes` stub for it.
+- The Data Plane calls `refresh_runner` from `compileDeployment` and from
+  `requestedPipelineRunner` and keeps its earlier copy of the Environment, so a
+  change refresh_runner makes beyond `runner_id` (adoption makes it Native-first)
+  is invisible to that same request.
+- The session scratchpad is shared between agents: keep backups and helper
+  files in a directory of your own (`mktemp -d`), and check `git status` and
+  `git diff` for leftover mutations before every commit.
+- The compose stack of `make test-integration-postgres` pins Data Plane v2.0.0,
+  which does not serve `/internal/installation-maintenance`. Since the mirror
+  loop runs without the plugin host, Core logs "Plugin maintenance job failed"
+  every 2 seconds there; the tests do not depend on it.
+- Two Control Plane worktrees share the compose project name
+  `integration-tests`. Check the containers' `com.docker.compose.project.working_dir`
+  label before `make clean`, whose `--remove-orphans` would also remove a
+  foreign stack.
