@@ -202,7 +202,7 @@ func TestMaintenanceReadinessRefusesInventoryChangeDuringReports(t *testing.T) {
 	backend := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		firstReport()
 		<-release
-		_ = json.NewEncoder(w).Encode(pluginMaintenanceReport{InstallationID: id.String(), PackageSHA256: digest, InstallationMaintenance: policy})
+		_ = json.NewEncoder(w).Encode(pluginMaintenanceReport{InstallationID: id.String(), PackageSHA256: digest, Revision: policy.Revision, Enabled: policy.Enabled})
 	}))
 	t.Cleanup(func() {
 		unblock()

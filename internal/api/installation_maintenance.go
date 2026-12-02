@@ -26,12 +26,15 @@ type maintenanceDP struct {
 	Observations int64 `json:"executing_observations"`
 }
 
+// pluginMaintenanceReport is the plugin maintenance protocol, both the policy
+// Core serves to a plugin and the pause state the plugin reports back.
 type pluginMaintenanceReport struct {
 	InstallationID string `json:"installation_id"`
 	PackageSHA256  string `json:"package_sha256"`
-	model.InstallationMaintenance
-	Unresolved int64 `json:"unresolved"`
-	Parked     int64 `json:"parked"`
+	Revision       int64  `json:"revision"`
+	Enabled        bool   `json:"enabled"`
+	Unresolved     int64  `json:"unresolved"`
+	Parked         int64  `json:"parked"`
 }
 
 type maintenancePlugin struct {
@@ -138,7 +141,7 @@ func (s *Server) getPluginMaintenance(c echo.Context) error {
 	if err != nil {
 		return echo.NewHTTPError(503, "Maintenance state unavailable")
 	}
-	return c.JSON(200, pluginMaintenanceReport{InstallationID: id, PackageSHA256: digest, InstallationMaintenance: desired.InstallationMaintenance})
+	return c.JSON(200, pluginMaintenanceReport{InstallationID: id, PackageSHA256: digest, Revision: desired.Revision, Enabled: desired.Enabled})
 }
 
 func (s *Server) requireMaintenanceReader(c echo.Context) error {
