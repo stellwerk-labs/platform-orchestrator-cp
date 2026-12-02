@@ -262,7 +262,7 @@ func TestRevokedOrganizationGrantFallsBackAndRenewalTakesPrecedence(t *testing.T
 	state, scope := l.served("acme")
 	require.Equal(t, PluginAvailabilityStateAvailable, state)
 	require.Equal(t, grantScope(PluginGrantScopeOrganization), scope)
-	_, err := model.ImportPluginEntitlementRevocations(t.Context(), l.db, nil, l.signRevocation(t, own), "internal_system", sha256.Sum256([]byte("operator-file")))
+	_, err := model.ImportPluginEntitlementRevocations(t.Context(), l.db, nil, l.item.ID, l.signRevocation(t, own), "internal_system", sha256.Sum256([]byte("operator-file")))
 	require.NoError(t, err)
 	require.Equal(t, wide, l.grantOf(l.read(), "acme").IssuanceId)
 	state, scope = l.served("acme")

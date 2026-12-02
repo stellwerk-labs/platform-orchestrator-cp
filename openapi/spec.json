@@ -35,7 +35,7 @@
       "post": {
         "operationId": "pushPluginPackage",
         "summary": "Register an immutable plugin package.",
-        "description": "Requires plugin_manager_write. Core validates the registration manifest; the digest names the package manifest that the plugin runtime verifies. Pushing the same digest with the same manifest again changes nothing. Every write is idempotent by key, requires the expected Plugin Manager revision and a reason, and writes one audit event in the same transaction.",
+        "description": "Requires plugin_manager_write. Core validates the registration manifest; the digest names the plugin manifest (plugin-manifest.json) that the plugin runtime verifies. With plugin_manifest, Core also checks those exact bytes against the digest and the registration manifest and refuses them with 400 plugin_package_manifest_invalid; a registration manifest Core refuses gives 400 plugin_manifest_invalid. Once a package of the plugin is registered with its plugin manifest, a new package without one is refused with 409 plugin_package_manifest_required. Pushing the same digest with the same manifest again changes nothing, except that it attaches a plugin_manifest to a package registered without one. The response shows has_plugin_manifest and never the bytes. Every write is idempotent by key, requires the expected Plugin Manager revision and a reason, and writes one audit event in the same transaction.",
         "tags": [
           "Plugin Manager"
         ],
@@ -7965,7 +7965,13 @@
           "manifest_sha256": {
             "type": "string",
             "pattern": "^[0-9a-f]{64}$",
-            "description": "SHA-256 of the package manifest the plugin runtime verifies."
+            "description": "SHA-256 of the plugin manifest (plugin-manifest.json) the plugin runtime verifies."
+          },
+          "plugin_manifest": {
+            "type": "string",
+            "format": "byte",
+            "maxLength": 349528,
+            "description": "Optional and write-only. The exact bytes of that plugin manifest, base64-encoded: at most 256 KiB, so at most 349528 characters. The request body of a push is limited to 2 MiB. Core refuses them when their SHA-256 is not manifest_sha256 or they exceed 256 KiB; when schemaVersion is not 1 or pluginId and pluginVersion are not the id and version of manifest; when the entitlement mode, features or limits differ from those of manifest; and when entitlement.trust, the licence trust the package brings for its plugin, is given without mode required, is not a valid trust document of its stated trust_class, or has an issuer whose plugin_ids is not exactly [pluginId]."
           },
           "manifest": {
             "type": "object",
@@ -7981,6 +7987,7 @@
           "plugin_id",
           "version",
           "manifest",
+          "has_plugin_manifest",
           "created_at",
           "created_by"
         ],
@@ -8002,6 +8009,10 @@
           "manifest": {
             "type": "object",
             "x-go-type": "json.RawMessage"
+          },
+          "has_plugin_manifest": {
+            "type": "boolean",
+            "description": "Whether the package is registered with its plugin manifest. Core keeps the bytes and never returns them."
           },
           "created_at": {
             "type": "string",
@@ -8536,9 +8547,22 @@
         "type": "object",
         "description": "Only when the served package requires a licence. Each enablement shows the grant that covers its organization.",
         "required": [
+          "trust_source",
           "enabled_organizations"
         ],
         "properties": {
+          "trust_source": {
+            "type": "string",
+            "enum": [
+              "package",
+              "operator_file"
+            ],
+            "x-enum-varnames": [
+              "PluginInstallationEntitlementTrustSourcePackage",
+              "PluginInstallationEntitlementTrustSourceOperatorFile"
+            ],
+            "description": "The trust Core verifies the installation's licences against: package while the served package's manifest brings licence trust, which then replaces the operator's trust file for this plugin, operator_file otherwise. A package trust of another class than Core's entitlement mode verifies no grant; they show untrusted."
+          },
           "installation_grant": {
             "$ref": "#/components/schemas/PluginEntitlementGrant"
           },

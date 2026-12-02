@@ -106,3 +106,25 @@ dispatches before it.
 ## 2026-12-02: A lock test must let the holder write
 
 `TestEnvironmentCustodyHandoffWaitsForTheAdmissionLock` held the lock but wrote nothing, so it passed even with the busy check before the lock. Hold a real writer inside the lock (here by holding the provider lifecycle row it takes next) and assert on what it wrote.
+
+## 2026-12-02: Licence trust per plugin ID
+
+- The plugin registry deep-copies installations with a JSON round trip
+  (`detached`), which drops `json:"-"` fields. Test such fields through the
+  registry, not with hand-built installations.
+- `selectKey` stops at the first issuer with a matching ID that does not
+  authorize the plugin, so merged per-plugin trusts fail closed for grants.
+  Revocations carry no plugin, which is where per-plugin trust matters.
+- The fixture58 migration history runs today's model code on schema 58; a
+  fixture there must not touch tables a later migration extends.
+- Decisions verify stored grants again but only look up revocation rows, so
+  any trust that may write revocation state must already be proven.
+- The session scratchpad is shared with other agents: a helper there can be
+  replaced under you. Keep tools in a directory of your own and check their
+  hash before use; a replaced mutation helper left mutations in the tree.
+- Base64 rounds up to whole 3-byte groups, so an OpenAPI `maxLength` on a
+  `format: byte` field admits up to 2 bytes more than the decoded limit.
+- The request validator of the echo server reads the body before route
+  middleware; only `e.Pre` limits a body before it is decoded.
+- gofmt turns `''` in doc comments into a typographic quote. A column CHECK on
+  two columns becomes `<table>_check`; name it.

@@ -46,7 +46,7 @@ func TestOrganizationGrantFallbackPreservesPolicyAndEvidence(t *testing.T) {
 				if tc.revokeWide {
 					id = wide.IssuanceID
 				}
-				_, err = ImportPluginEntitlementRevocations(ctx, f.db, nil, f.revocations(t, 1, id), "internal_system", source)
+				_, err = ImportPluginEntitlementRevocations(ctx, f.db, nil, f.binding.PluginID, f.revocations(t, 1, id), "internal_system", source)
 				require.NoError(t, err)
 			}
 			if tc.tamper {
@@ -118,7 +118,7 @@ func TestFallbackAndRevocationSerializeInEitherOrder(t *testing.T) {
 			}
 			finished := make(chan error, 1)
 			if importFirst {
-				_, err = ImportPluginEntitlementRevocations(ctx, f.db, first, snapshot, "internal_system", source)
+				_, err = ImportPluginEntitlementRevocations(ctx, f.db, first, f.binding.PluginID, snapshot, "internal_system", source)
 				require.NoError(t, err)
 				go func() {
 					decision, err := decide(second)
@@ -132,7 +132,7 @@ func TestFallbackAndRevocationSerializeInEitherOrder(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, decision.Forward)
 				go func() {
-					_, err := ImportPluginEntitlementRevocations(ctx, f.db, second, snapshot, "internal_system", source)
+					_, err := ImportPluginEntitlementRevocations(ctx, f.db, second, f.binding.PluginID, snapshot, "internal_system", source)
 					finished <- err
 				}()
 			}

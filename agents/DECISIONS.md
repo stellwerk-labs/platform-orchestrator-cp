@@ -103,3 +103,59 @@ no hand-back. The Native checks start at the record instead of rewriting history
   copied.
 - `LEGACY_RUNNER_RETIREMENT_ENABLED` does not exist (`config.go:8` is the Provider
   retirement switch). Creating a new operator switch is left for a decision.
+
+## 2026-12-02: Licence trust per plugin ID in Core
+
+The licence trust of a plugin comes from its signed package, not from the
+registration manifest: `register-package` checks no signature, so trust there
+would let a Plugin Manager writer license himself. The package manifest's
+SHA-256 is the digest the running plugin proves at activation, so bytes
+registered under it are the package's own.
+
+- A package's trust replaces the operator file for its plugin, never a union.
+  A trust of another class than Core's mode verifies nothing, without falling
+  back to the file. Trust comes from the served package only, so it switches
+  at activation and never from a pending upgrade's target.
+- Every trust issuer must name exactly the package's plugin. Shared issuer IDs
+  stay allowed because revocation state is per plugin; migrated rows keep the
+  empty plugin ID and today's meaning. A snapshot verified for no installed
+  plugin is reported and skipped; it has no grant to revoke.
+- The package manifest is decoded leniently (the runtime owns its schema);
+  its entitlement must equal the registration manifest's exactly, an absent
+  declaration included. Refusals use the new code
+  `plugin_package_manifest_invalid`.
+- Beyond the plan: schema 68 also checks the stored bytes against the digest,
+  and both migrations refuse a downgrade that would discard their data; a
+  revocation import's audit names its plugin. `GrantStatuses` takes the parsed
+  package trust in the behaviour commit instead of the package in the refactor.
+- Revocation state is never verified again at a decision, so a package never
+  proven at activation must not write it: a Plugin Manager writer could
+  register a manifest with his own key and make every later genuine snapshot
+  stale, even after a purge. The owner decided: a package's trust counts, for
+  grants, revocations and the read alike, only while its installation is
+  active or disabled. Core records no reliable proof for an uninstalled
+  installation (uninstall works from installed, the status observation keeps
+  only the last attempt, only the audit JSON tells), so the reinstall of a
+  package-trust plugin needs the latest snapshot imported again.
+- The licence tool draws issuance IDs at random (UUIDv4), so another plugin's
+  issuer cannot take one in advance. Grants stay keyed per issuer; a copied
+  issuance ID is a per-grant rejection instead of a failed import.
+- `"trust": null` stays refused; the runtime has to match.
+- Second review round, decided by the owner: a revocation snapshot verifies
+  only for a plugin its issuer's `plugin_ids` name, and the import checks a
+  plugin's snapshots against its own rows only; migrated rows keep revoking
+  at decisions and reads. Revocation rows are only ever added, so the import
+  check against migrated rows protected nothing a decision does not enforce,
+  and it froze partners that reuse an issuer ID.
+- Names: plugin manifest (`plugin-manifest.json`) and registration manifest.
+  The released codes stay: `plugin_manifest_invalid` for the registration
+  manifest, `plugin_package_manifest_invalid` for the plugin manifest, and
+  the new `plugin_package_manifest_required` follows the latter.
+- Once a plugin has a package with a plugin manifest, later packages need
+  one, so a writer cannot bring the operator file back. The bytes are
+  write-only. A push body is limited to 2 MiB by a route-specific pre
+  middleware, because the request validator decodes the body before route
+  middleware runs.
+- The activation proof can be forged by a writer who controls an HTTPS
+  endpoint with a publicly trusted certificate. Documented in the ADR;
+  plugin-CA-only roots and an origin allowlist stay open.

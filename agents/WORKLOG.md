@@ -224,3 +224,33 @@ See DECISIONS.md and LEARNINGS.md.
 - A test keeps a real admission inside the Environment lock while the hand-over waits and requires `environment_busy` once it commits; it fails if the busy check runs before the lock, which the earlier lock test did not catch.
 - `Runner.StateStorageDigest` replaces four copies of marshal, digest and type check; decisions unchanged.
 - Validated against a disposable PostgreSQL and Vault: the touched model and api integration tests, unit tests and the CI-pinned lint (v2.14.0). See LEARNINGS.md.
+
+## 2026-12-02: Licence trust per plugin ID (Control Plane)
+
+- `refactor(entitlements)`: bundle candidates and decision verifiers carry a
+  trust per plugin, still always the operator file.
+- Schema 67 keeps revocation snapshots and revocations per plugin; migrated
+  rows keep the empty plugin ID and apply to every plugin. Imports verify each
+  snapshot against every non-purged plugin's trust.
+- Schema 68 stores `plugin_packages.plugin_manifest`, digest-bound. `POST
+  /plugin-packages` takes `plugin_manifest`, refuses it with
+  `plugin_package_manifest_invalid`, and attaches it on a re-push.
+- Licences verify against the served package's trust when it brings one,
+  otherwise the file; the installation read shows `entitlement.trust_source`.
+- `docs/plugin-entitlements.md`, both plugin ADRs.
+- After review: a package's trust counts only while its installation is
+  active or disabled, and a grant reusing an issuance ID its issuer already
+  used is skipped with a diagnostic instead of failing the import.
+- Second review round: revocation snapshots verify only for a plugin their
+  issuer is trusted for, and migrated rows no longer bind a plugin's own
+  snapshots (the partner freeze); a stored trust that no longer parses
+  degrades only its plugin; one name per manifest; later packages of a plugin
+  with a plugin manifest need one; plugin manifest bytes are write-only with
+  `has_plugin_manifest` and size limits before decoding; downgrade guards
+  lock first; tests for the rules no test pinned; ADR on the limits of the
+  activation proof.
+- Validated against a disposable PostgreSQL (and Vault for the Runner test):
+  model, api (in two halves), pluginmanager and plugin-entitlement-dev
+  integration packages, all unit tests, lint, vet, `make generate` without
+  drift. Every new test was checked to fail with its rule removed.
+See DECISIONS.md and LEARNINGS.md.

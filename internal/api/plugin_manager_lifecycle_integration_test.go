@@ -167,6 +167,40 @@ func TestOperatorAPIUpgradesAndReinstallsWithoutLosingTheLicence(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, notAnAction.Code, "purge is the explicit DELETE, never an action: %s", notAnAction.Body.String())
 }
 
+// A plugin keeps its revocation state while it is uninstalled: a snapshot
+// imported meanwhile is stored for it, so the reinstalled installation, which
+// keeps its UUID and grants, finds its grant revoked.
+func TestRevocationsImportedWhileUninstalledApplyAfterAReinstall(t *testing.T) {
+	f := newPluginEntitlementAPIFixture(t)
+	ctx := t.Context()
+	registry := &plugins.InstallationRegistry{Entitlements: f.adapter}
+	iam := operatorIAM(t)
+	manager := testPluginManager(t, f.db, registry, f.adapter, iam)
+	require.NoError(t, manager.Refresh(ctx))
+	f.server.PluginManager, f.server.PluginEntitlements, f.server.PluginGateway = manager, f.adapter, &plugins.Gateway{Registry: registry}
+	api := newOperatorAPI(t, f.server, iam)
+	path := "/plugin-installations/" + f.item.InstallationID
+	step := func(method, route string, body any) PluginInstallation {
+		t.Helper()
+		return decode[PluginInstallation](t, api.call(pluginOperator, method, route, uuid.NewString(), body), http.StatusOK)
+	}
+	releaseOperationGrants(t, f.db, f.item.ID)
+	step(http.MethodPost, path+"/actions/uninstall", command(api.revision(), "Uninstall the plugin"))
+
+	imported := decode[PluginEntitlementBundleImport](t, api.call(pluginOperator, http.MethodPost, "/plugin-entitlement-bundles", uuid.NewString(),
+		PluginEntitlementBundleImportRequest{ExpectedRevision: api.revision(), Reason: "Revoke the licence", Bundle: f.revocationBundle(t, f.signRevocation(t, f.grant.IssuanceID))}), http.StatusOK)
+	require.Empty(t, imported.Diagnostics)
+	require.Equal(t, 1, imported.ImportedRevocations)
+
+	step(http.MethodPost, path+"/actions/reinstall", command(api.revision(), "Reinstall the plugin"))
+	step(http.MethodPost, path+"/actions/activate", command(api.revision(), "Serve it again"))
+	step(http.MethodPut, path+"/organizations/acme", PluginEnablementPut{ExpectedRevision: api.revision(), Reason: "Enable acme again", State: PluginEnablementPutStateEnabled})
+	_, descriptor, found := registry.Installation(ctx, "acme", f.item.ID)
+	require.True(t, found)
+	require.Equal(t, plugins.StateNotEntitled, descriptor.State)
+	require.Equal(t, "revoked", descriptor.Entitlement.Features["feature-a"].State)
+}
+
 // releaseOperationGrants releases every operation grant of the plugin, as the
 // plugin does when its operations finish.
 func releaseOperationGrants(t *testing.T, db model.Databaser, plugin string) {

@@ -209,7 +209,7 @@ func TestObservationRedeployRechecksDistinctSourceFeatureAfterPreflight(t *testi
 			if change == "remove-source-feature" {
 				importObservationFeatures(t, f, 2, []string{"feature-a"})
 			} else {
-				_, err := model.ImportPluginEntitlementRevocations(t.Context(), f.db, nil, f.signRevocation(t, f.grant.IssuanceID), "internal_system", sha256.Sum256([]byte("revoke-during-preflight")))
+				_, err := model.ImportPluginEntitlementRevocations(t.Context(), f.db, nil, f.item.ID, f.signRevocation(t, f.grant.IssuanceID), "internal_system", sha256.Sum256([]byte("revoke-during-preflight")))
 				require.NoError(t, err)
 			}
 			close(barrier.resume)

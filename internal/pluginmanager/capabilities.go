@@ -98,7 +98,7 @@ func (m *Manager) reconcileCapabilities(ctx context.Context, id uuid.UUID, org s
 	if installation, err = model.GetPluginInstallation(ctx, tx, id, false); err != nil {
 		return err
 	}
-	manifest, err := m.packageManifest(ctx, tx, installation.PackageSHA256)
+	manifest, err := m.registrationManifest(ctx, tx, installation.PackageSHA256)
 	if err != nil {
 		return err
 	}

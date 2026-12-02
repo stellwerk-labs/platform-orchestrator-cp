@@ -20,7 +20,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fxamacker/cbor/v2"
 	"github.com/google/uuid"
 	"github.com/stellwerk-labs/golib/herrors"
 	"github.com/stellwerk-labs/platform-orchestrator-cp/internal/entitlements"
@@ -101,15 +100,8 @@ func newUnimportedPluginEntitlementAPIFixtureWithManifest(t *testing.T, configur
 	keyDER, err := x509.MarshalPKIXPublicKey(public)
 	require.NoError(t, err)
 	manifestDigest := sha256.Sum256([]byte("verified package manifest"))
-	item := plugins.Installation{
-		ID: "dev.example.workflow", ManifestSHA256: hex.EncodeToString(manifestDigest[:]),
-		DisplayName: "Workflow", Version: "1.0.0", Backend: "https://workflow.example.test",
-		Organizations: map[string]plugins.AvailabilityState{"acme": plugins.StateAvailable},
-		Entitlement:   &plugins.EntitlementDeclaration{Mode: "required", Features: []string{"feature-a"}, Limits: []string{}},
-		ServiceUserID: userid.NewServiceUserTokenId().String(), AdmissionCheckerID: userid.NewServiceUserTokenId().String(),
-		ServiceGrants: []plugins.ServiceGrant{{Action: "effect.commit", RequiredFeature: "feature-a", Permission: "plugin.dev.example.workflow.control", Scope: "organization"}},
-		Operations:    []plugins.Operation{{ID: "effect", Method: "POST", Path: "/orgs/{orgId}/effects", Mutating: true, RequiredFeature: "feature-a", ServiceActions: []string{"effect.commit"}}},
-	}
+	item := licensedWorkflow()
+	item.ManifestSHA256 = hex.EncodeToString(manifestDigest[:])
 	if configure != nil {
 		configure(&item)
 	}
@@ -144,19 +136,22 @@ func newUnimportedPluginEntitlementAPIFixtureWithManifest(t *testing.T, configur
 	return f
 }
 
+// licensedWorkflow is the workflow plugin, licensed for feature-a, enabled
+// for acme, with the service action effect.commit.
+func licensedWorkflow() plugins.Installation {
+	return plugins.Installation{
+		ID: "dev.example.workflow", DisplayName: "Workflow", Version: "1.0.0", Backend: "https://workflow.example.test",
+		Organizations: map[string]plugins.AvailabilityState{"acme": plugins.StateAvailable},
+		Entitlement:   &plugins.EntitlementDeclaration{Mode: "required", Features: []string{"feature-a"}, Limits: []string{}},
+		ServiceUserID: userid.NewServiceUserTokenId().String(), AdmissionCheckerID: userid.NewServiceUserTokenId().String(),
+		ServiceGrants: []plugins.ServiceGrant{{Action: "effect.commit", RequiredFeature: "feature-a", Permission: "plugin.dev.example.workflow.control", Scope: "organization"}},
+		Operations:    []plugins.Operation{{ID: "effect", Method: "POST", Path: "/orgs/{orgId}/effects", Mutating: true, RequiredFeature: "feature-a", ServiceActions: []string{"effect.commit"}}},
+	}
+}
+
 func (f *pluginEntitlementAPIFixture) sign(t *testing.T, claims map[uint64]any) []byte {
 	t.Helper()
-	mode, err := cbor.CoreDetEncOptions().EncMode()
-	require.NoError(t, err)
-	protected, err := mode.Marshal(map[int]any{1: -8, 4: []byte("development-key")})
-	require.NoError(t, err)
-	payload, err := mode.Marshal(claims)
-	require.NoError(t, err)
-	toSign, err := mode.Marshal([]any{"Signature1", protected, []byte{}, payload})
-	require.NoError(t, err)
-	raw, err := mode.Marshal(cbor.Tag{Number: 18, Content: []any{protected, map[int]any{}, payload, ed25519.Sign(f.private, toSign)}})
-	require.NoError(t, err)
-	return raw
+	return licenceKey{kid: "development-key", private: f.private}.sign(t, claims)
 }
 
 func (f *pluginEntitlementAPIFixture) signGrant(t *testing.T, issuance uuid.UUID, sequence, expires, grace int64) entitlements.Grant {
@@ -195,6 +190,19 @@ func (f *pluginEntitlementAPIFixture) bundle(t *testing.T, grants ...[]byte) []b
 	return raw
 }
 
+// revocationBundle encodes signed revocation snapshots as an offline
+// entitlement bundle.
+func (f *pluginEntitlementAPIFixture) revocationBundle(t *testing.T, snapshots ...entitlements.Revocations) []byte {
+	t.Helper()
+	encoded := []string{}
+	for _, snapshot := range snapshots {
+		encoded = append(encoded, base64.RawURLEncoding.EncodeToString(snapshot.Envelope))
+	}
+	raw, err := json.Marshal(map[string]any{"schema_version": 1, "grants": []string{}, "revocations": encoded})
+	require.NoError(t, err)
+	return raw
+}
+
 func (f *pluginEntitlementAPIFixture) signRevocation(t *testing.T, issuance uuid.UUID) entitlements.Revocations {
 	t.Helper()
 	if f.base < 0 {
@@ -202,7 +210,7 @@ func (f *pluginEntitlementAPIFixture) signRevocation(t *testing.T, issuance uuid
 		return entitlements.Revocations{}
 	}
 	raw := f.sign(t, map[uint64]any{1: uint64(1), 2: "revocations", 3: "development.example", 4: uint64(1), 5: uint64(f.base), 6: [][]byte{issuance[:]}, 7: "development"})
-	snapshot, err := entitlements.VerifyRevocations(raw, f.trust, entitlements.Development, time.Unix(f.base, 0))
+	snapshot, err := entitlements.VerifyRevocations(raw, f.trust, entitlements.Development, f.item.ID, time.Unix(f.base, 0))
 	require.NoError(t, err)
 	return snapshot
 }
@@ -295,7 +303,7 @@ func TestPluginEffectDatabaseSerializesRevocationWithBusinessCommit(t *testing.T
 	snapshot := f.signRevocation(t, f.grant.IssuanceID)
 	done := make(chan error, 1)
 	go func() {
-		_, importErr := model.ImportPluginEntitlementRevocations(context.Background(), f.db, nil, snapshot, "internal_system", sha256.Sum256([]byte("operator-file")))
+		_, importErr := model.ImportPluginEntitlementRevocations(context.Background(), f.db, nil, f.item.ID, snapshot, "internal_system", sha256.Sum256([]byte("operator-file")))
 		done <- importErr
 	}()
 	select {

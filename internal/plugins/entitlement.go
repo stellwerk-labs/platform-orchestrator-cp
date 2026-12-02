@@ -15,7 +15,7 @@ import (
 // EntitlementRequired is the declaration mode of a licensed plugin.
 const EntitlementRequired = "required"
 
-// EntitlementDeclaration is copied from the verified package manifest by the
+// EntitlementDeclaration is copied from the verified plugin manifest by the
 // installer. It declares requirements, never grants licence or IAM authority.
 type EntitlementDeclaration struct {
 	Mode     string   `json:"mode"`
@@ -145,7 +145,7 @@ func (item Installation) Licensed() bool {
 }
 
 // validateEntitlementBinding requires the identifiers a signed grant binds to:
-// the Core-assigned installation UUID and the package manifest digest.
+// the Core-assigned installation UUID and the plugin manifest digest.
 func validateEntitlementBinding(item Installation) error {
 	if !item.Licensed() {
 		return nil
@@ -156,7 +156,7 @@ func validateEntitlementBinding(item Installation) error {
 	}
 	digest, err := hex.DecodeString(item.ManifestSHA256)
 	if err != nil || len(digest) != 32 || strings.ToLower(item.ManifestSHA256) != item.ManifestSHA256 {
-		return fmt.Errorf("entitlement requires the verified package manifest SHA-256")
+		return fmt.Errorf("entitlement requires the verified plugin manifest SHA-256")
 	}
 	return nil
 }

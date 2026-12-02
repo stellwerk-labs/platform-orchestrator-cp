@@ -158,7 +158,7 @@ func TestServingAllOrganizationsEnablesEachOrganizationOnce(t *testing.T) {
 	successor, digest := edited(t, raw, func(manifest map[string]any) {
 		manifest["authorization_policies"] = []any{map[string]any{"permission": "plugin.dev.example.rollouts.approve", "scopes": []string{"environment"}}}
 	})
-	pkg, err := writer.manager.PushPackage(ctx, ops.command(""), digest, successor)
+	pkg, err := writer.manager.PushPackage(ctx, ops.command(""), digest, successor, nil)
 	require.NoError(t, err)
 	ops.revision = pkg.Revision
 	_, err = writer.manager.Upgrade(ctx, ops.command(""), id, digest)

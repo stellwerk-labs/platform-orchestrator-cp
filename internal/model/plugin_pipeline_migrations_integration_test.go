@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"testing"
 	"testing/fstest"
+	"time"
 )
 
 func TestPluginPipelineMigrationHistories(t *testing.T) {
@@ -54,10 +55,9 @@ func TestPluginPipelineMigrationHistories(t *testing.T) {
 			require.NoError(t, goose.UpContext(t.Context(), sqlDB, "migrations"))
 			if history == "fixture58" {
 				actor := uuid.New()
-				org, _, _ := externalOperationModules(t, core, actor)
-				organization, err := core.GetOrg(t.Context(), nil, org)
+				organization, err := core.CreateOrg(t.Context(), nil, &Org{Id: "preserved-" + uuid.NewString(), CreatedBy: actor, CreatedAt: time.Now(), Source: OrgSourceInternal, Plan: OrgPlanCustom})
 				require.NoError(t, err)
-				project, err := core.CreateProject(t.Context(), nil, &Project{Id: "preserved", DisplayName: "Preserved", OrgId: org, OrgUuid: organization.Uuid, Status: ProjectStatusActive})
+				project, err := core.CreateProject(t.Context(), nil, &Project{Id: "preserved", DisplayName: "Preserved", OrgId: organization.Id, OrgUuid: organization.Uuid, Status: ProjectStatusActive})
 				require.NoError(t, err)
 				draft := pipelineTestDraft(t, core, project, actor)
 				draftID = draft.Id
@@ -81,7 +81,7 @@ func TestPluginPipelineMigrationHistories(t *testing.T) {
 				require.Positive(t, count)
 			}
 			versions := appliedMigrations(t, sqlDB)
-			require.Equal(t, int64(66), versions[len(versions)-1], fmt.Sprint(versions))
+			require.Equal(t, int64(68), versions[len(versions)-1], fmt.Sprint(versions))
 		})
 	}
 }
