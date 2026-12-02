@@ -11,7 +11,7 @@ input can stop Core at start-up. For development licences see
 | Variable | Meaning |
 |---|---|
 | `PLUGIN_ENTITLEMENT_MODE` | `production` (default) or `development`. Selects which trust class Core accepts. |
-| `PLUGIN_ENTITLEMENT_TRUST_FILE` | Pinned issuer public keys (strict JSON, regular file, no symlink). |
+| `PLUGIN_ENTITLEMENT_TRUST_FILE` | Pinned issuer public keys (strict JSON, regular file, no symlink) for plugins whose package brings no licence trust. |
 
 Platform operators import signed grants and revocation snapshots with
 `POST /plugin-entitlement-bundles` (platform permission `plugin_manager_write`,
@@ -26,6 +26,52 @@ enabled. Upgrade, disable, uninstall and reinstall keep the installation UUID,
 so imported grants keep applying once the installation serves the
 organization again; a purge retires the UUID and its grants never match
 again.
+
+## Licence trust
+
+Core verifies a plugin's licences against exactly one trust document:
+
+- The trust its package brings. A package that requires a licence may embed
+  the trust of its own plugin in its package manifest (`plugin-manifest.json`)
+  as `entitlement.trust`, a document in the format of the trust file.
+- Otherwise the trust file.
+
+The two are never combined: a package's trust replaces the file for its
+plugin, so a grant that only the file trusts shows `untrusted`. A package
+trust of another class than `PLUGIN_ENTITLEMENT_MODE` verifies no grant, and
+Core does not fall back to the file.
+
+An operator registers the package manifest with `POST /plugin-packages`
+(`plugin_manifest`: the exact bytes, base64-encoded). Its SHA-256 must be the
+package digest, which the running plugin proves at activation, so the trust is
+the signed package's own; Core holds no publisher trust
+([adr-plugin-package-trust.md](adr-plugin-package-trust.md)). Core refuses it
+with `400 plugin_package_manifest_invalid` when the digest differs or it is
+larger than 256 KiB, when it is not `schemaVersion` 1 or names another plugin
+or version than the registration manifest, when its entitlement `mode`,
+`features` or `limits` differ from the registration manifest's, and when its
+trust is given without `mode: required`, is not a valid trust document of its
+stated class, or has an issuer whose `plugin_ids` is not exactly the
+package's plugin. Pushing a registered digest again with its package manifest
+attaches it to a package registered without one; without it a package keeps
+the trust file.
+
+Core uses the trust of the package it serves. An upgrade switches the trust
+together with the package, when the activation reads the successor's digest
+from the running plugin; until then the predecessor's trust decides. A
+successor that drops a key turns that key's grants `untrusted` at the switch,
+so a package keeps a retiring key, with `valid_until` set, until its grants
+are renewed. The installation read shows `entitlement.trust_source`:
+`package` or `operator_file`.
+
+Revocation state belongs to a plugin. A revocation snapshot is verified
+against the trust of every plugin with an installation that is not purged,
+an uninstalled one included so that a reinstall stays revoked, and imported
+for each plugin whose trust it verifies against. Its sequence and
+completeness are checked against that plugin's earlier snapshots only, so
+plugins that use the same issuer ID with other keys never revoke each
+other's grants or make each other's snapshots stale. Snapshots imported
+before revocations were kept per plugin apply to every plugin, as they did.
 
 ## Grant scope
 
@@ -62,9 +108,9 @@ Reads show which grant covers an organization. Discovery and the plugin's own
 preflight carry `entitlement.grant_scope` (`organization` or `installation`,
 absent without a grant). The Plugin Manager's installation read carries, for a
 package that requires a licence, `entitlement.installation_grant` and
-`entitlement.enabled_organizations`, and on each enablement the covering
-`entitlement_grant` with issuer, issuance, sequence, features, limit, validity
-and its state under the current trust.
+`entitlement.enabled_organizations`, `entitlement.trust_source`, and on each
+enablement the covering `entitlement_grant` with issuer, issuance, sequence,
+features, limit, validity and its state under the current trust.
 
 ## Feature states
 
@@ -79,8 +125,9 @@ covering grant as described above.
 | `expired`, `revoked`, `untrusted`, `not_yet_valid` | refused, `409 plugin_not_entitled` | allowed if the feature was activated under a grant |
 | `not_entitled`, `missing` (no grant for this binding) | refused, `409 plugin_not_entitled` | refused |
 
-`untrusted` means a persisted grant no longer verifies against the current
-trust file, for example after a key was removed or the mode changed. Expiry is
+`untrusted` means a persisted grant no longer verifies against the plugin's
+current trust, for example after a key was removed from the trust file or
+from the served package, or the mode changed. Expiry is
 monotonic: after Core has observed `grace_until`, moving the clock back does
 not restore forward work.
 
@@ -114,7 +161,8 @@ of entitlement material, and an import never fails because of one document:
 - the trust file is missing, unreadable, a symlink, too large, malformed, or of
   the wrong trust class for the mode (for example development trust in
   production mode);
-- a bundle is imported without configured trust, or is malformed;
+- a bundle is imported while neither the trust file nor any installed package
+  brings trust, or is malformed;
 - a grant is a development grant in production mode, belongs to another or a
   removed installation or to another organization, is signed by an unpinned
   key, is tampered with, or conflicts with an already imported grant;
@@ -132,9 +180,9 @@ with a stable `diagnostic` field; an import returns its problems in
 | `diagnostic` | Cause |
 |---|---|
 | `plugin_entitlement_trust_rejected` | The trust file could not be loaded or parsed for this mode. |
-| `plugin_entitlement_bundle_rejected` | The bundle could not be parsed or no trust is configured. |
+| `plugin_entitlement_bundle_rejected` | The bundle could not be parsed, or neither the trust file nor any installed package brings trust. |
 | `plugin_entitlement_grant_rejected` | A grant (by index) failed verification, has no exact installed binding, or was not imported. |
-| `plugin_entitlement_revocations_rejected` | A revocation snapshot (by index) failed verification or import. |
+| `plugin_entitlement_revocations_rejected` | A revocation snapshot (by index) verifies against no installed plugin's trust, or was not imported for one plugin. |
 
 The grant detail is deliberately coarse and does not say which binding or which
 check failed. The affected plugin reports `not_entitled` (no grant) or

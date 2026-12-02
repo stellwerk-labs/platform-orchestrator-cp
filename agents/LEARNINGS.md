@@ -102,3 +102,18 @@ A public candidate identity is immutable even if a source gate fails before arti
 migration must advance it. Plugin dispatches carry no admission epoch, so any
 check that must start "after" an event needs an explicit record of the
 dispatches before it.
+
+## 2026-12-02: Licence trust per plugin ID
+
+- The plugin registry deep-copies installations with a JSON round trip
+  (`detached`), which drops `json:"-"` fields. Test such fields through the
+  registry, not with hand-built installations.
+- `selectKey` stops at the first issuer with a matching ID that does not
+  authorize the plugin, so merged per-plugin trusts fail closed for grants.
+  Revocations carry no plugin, which is where per-plugin trust matters.
+- The fixture58 migration history runs today's model code on schema 58; a
+  fixture there must not touch tables a later migration extends.
+- Decisions verify stored grants again but only look up revocation rows, so
+  any trust that may write revocation state must already be proven.
+- gofmt turns `''` in doc comments into a typographic quote. A column CHECK on
+  two columns becomes `<table>_check`; name it.

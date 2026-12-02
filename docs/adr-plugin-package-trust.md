@@ -34,7 +34,7 @@ Core:
 
 | Step | Check |
 |---|---|
-| Register a package | An operator holding `plugin_manager_write` records the plugin manifest digest with the registration manifest; the same digest never names another manifest. |
+| Register a package | An operator holding `plugin_manager_write` records the plugin manifest digest with the registration manifest; the same digest never names another manifest. The operator may register the plugin manifest itself; Core then requires its SHA-256 to be the digest and its plugin, version and entitlement declaration to match the registration manifest. |
 | Activate | Core reads the running plugin's status and serves the registrations only while it reports exactly the installation UUID, the package digest and the migration generation Core recorded (`plugin_package_digest_mismatch` and the other diagnostics otherwise). An upgrade switches only when the plugin reports the target digest. |
 | Every effect | The effect re-verifies, in its own transaction, that the installation UUID and package digest it was authorized for are still the served ones. Licence grants bind to the installation UUID Core assigned. |
 
@@ -60,6 +60,25 @@ Reasons:
   separate: Core verifies signed licence grants offline with its own issuer
   trust ([plugin-entitlements.md](plugin-entitlements.md)).
 
+## Amendment, 2026-12-02: licence trust from the package
+
+A package may bring the licence trust of its own plugin in its plugin
+manifest (`entitlement.trust`). Core reads it from the plugin manifest the
+operator registers and binds those bytes to the package through their
+SHA-256, the digest the running plugin proves at activation. Core still holds
+no publisher trust and verifies no package signature: the trust is the signed
+package's own because the runtime verified the package with that digest, or
+because the cluster operator built the image, the same actor who can replace
+the operator's trust file. A Plugin Manager writer cannot change the bytes
+behind a digest the plugin proves.
+
+Core refuses trust whose issuers name another plugin or several, keeps
+revocation state per plugin and uses the trust of the served package only, so
+one package's trust never licenses or revokes another plugin. When a package
+registers its plugin manifest, Core also refuses a registration manifest that
+drops its entitlement declaration. Packages registered without it keep the
+operator's trust file ([plugin-entitlements.md](plugin-entitlements.md)).
+
 ## What the binding guarantees
 
 - Core serves a registration manifest only while the running plugin reports
@@ -72,7 +91,8 @@ It does not guarantee:
 
 - That the registration manifest belongs to the package. Core trusts the
   operator holding `plugin_manager_write` to register the registration
-  manifest that ships with the package digest.
+  manifest that ships with the package digest; a registered plugin manifest
+  only pins its plugin, version and entitlement declaration.
 - Anything about a runtime that lies. The runtime, its init containers and
   its trust bootstrap are part of the trusted base of an installation, like
   Core's own image.

@@ -33,7 +33,7 @@ Platform-scoped routes, outside any organization:
 
 | Route | Effect |
 |---|---|
-| `GET`, `POST /plugin-packages` | List; register a package. The same digest with the same manifest changes nothing. |
+| `GET`, `POST /plugin-packages` | List; register a package, optionally with its package manifest. The same digest with the same manifest changes nothing, except that it attaches a package manifest to a package registered without one. |
 | `GET`, `POST /plugin-installations`, `GET /plugin-installations/{id}` | List and read; install a package. Core assigns the UUID. A plugin has at most one installation. |
 | `PUT /plugin-installations/{id}/identity` | Record the service user and admission checker before activation; both must be IAM platform principals, the service user bound to the installation. |
 | `POST /plugin-installations/{id}/actions/{activate,disable,enable}` | Serve the package registrations once the running plugin proves the package, or complete a pending upgrade; keep the installation safety-only for every organization; return it to active. |
@@ -319,7 +319,9 @@ Core verifies no package signature. The plugin runtime verifies the signed
 package against the operator's publisher trust, and Core binds activation,
 upgrade, every effect and the licence binding to the package digest the
 running plugin reports; an operator holding `plugin_manager_write` is trusted
-to register the registration manifest that belongs to a digest. The decision
+to register the registration manifest that belongs to a digest. A package
+manifest registered with the package is bound to it by that digest; Core
+reads the licence trust a package brings for its plugin from it. The decision
 and its limits are in [adr-plugin-package-trust.md](adr-plugin-package-trust.md).
 
 ## Not yet implemented

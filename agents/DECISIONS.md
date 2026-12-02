@@ -103,3 +103,37 @@ no hand-back. The Native checks start at the record instead of rewriting history
   copied.
 - `LEGACY_RUNNER_RETIREMENT_ENABLED` does not exist (`config.go:8` is the Provider
   retirement switch). Creating a new operator switch is left for a decision.
+
+## 2026-12-02: Licence trust per plugin ID in Core
+
+The licence trust of a plugin comes from its signed package, not from the
+registration manifest: `register-package` checks no signature, so trust there
+would let a Plugin Manager writer license himself. The package manifest's
+SHA-256 is the digest the running plugin proves at activation, so bytes
+registered under it are the package's own.
+
+- A package's trust replaces the operator file for its plugin, never a union.
+  A trust of another class than Core's mode verifies nothing, without falling
+  back to the file. Trust comes from the served package only, so it switches
+  at activation and never from a pending upgrade's target.
+- Every trust issuer must name exactly the package's plugin. Shared issuer IDs
+  stay allowed because revocation state is per plugin; migrated rows keep the
+  empty plugin ID and today's meaning. A snapshot verified for no installed
+  plugin is reported and skipped; it has no grant to revoke.
+- The package manifest is decoded leniently (the runtime owns its schema);
+  its entitlement must equal the registration manifest's exactly, an absent
+  declaration included. Refusals use the new code
+  `plugin_package_manifest_invalid`.
+- Beyond the plan: schema 68 also checks the stored bytes against the digest,
+  and both migrations refuse a downgrade that would discard their data; a
+  revocation import's audit names its plugin. `GrantStatuses` takes the parsed
+  package trust in the behaviour commit instead of the package in the refactor.
+- Open, for the owner: revocation state is written from the trust of every
+  non-purged installation, as planned, so a package never proven at
+  activation can write it too. A Plugin Manager writer can register a package
+  manifest with his own key, install it without activating it and import a
+  snapshot with a huge sequence; every later genuine snapshot of that plugin
+  is then stale, also after a purge. The operator file prevents that today.
+  Proposed fix: package trust counts for revocations only while the
+  installation is active or disabled; it drops "a reinstall stays revoked"
+  for package-trust plugins until the next complete snapshot is imported.

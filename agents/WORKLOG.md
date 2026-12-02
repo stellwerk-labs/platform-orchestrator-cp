@@ -218,3 +218,22 @@ Prepared the rc2 README entry and release note after the reviewed, signed test-o
 - Validated against a disposable PostgreSQL (and Vault for the Runner test):
   model and api integration packages, unit tests, lint, `make generate`.
 See DECISIONS.md and LEARNINGS.md.
+
+## 2026-12-02: Licence trust per plugin ID (Control Plane)
+
+- `refactor(entitlements)`: bundle candidates and decision verifiers carry a
+  trust per plugin, still always the operator file.
+- Schema 67 keeps revocation snapshots and revocations per plugin; migrated
+  rows keep the empty plugin ID and apply to every plugin. Imports verify each
+  snapshot against every non-purged plugin's trust.
+- Schema 68 stores `plugin_packages.plugin_manifest`, digest-bound. `POST
+  /plugin-packages` takes `plugin_manifest`, refuses it with
+  `plugin_package_manifest_invalid`, and attaches it on a re-push.
+- Licences verify against the served package's trust when it brings one,
+  otherwise the file; the installation read shows `entitlement.trust_source`.
+- `docs/plugin-entitlements.md`, both plugin ADRs.
+- Validated against a disposable PostgreSQL (and Vault for the Runner test):
+  model, api (in two halves), pluginmanager and plugin-entitlement-dev
+  integration packages, all unit tests, lint, vet, `make generate` without
+  drift. Every new test was checked to fail with its rule removed.
+See DECISIONS.md and LEARNINGS.md.
