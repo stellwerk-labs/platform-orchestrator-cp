@@ -127,13 +127,13 @@ func (a *Adapter) ImportBundle(ctx context.Context, tx model.Tx, raw []byte, imp
 		result.Diagnostics = append(result.Diagnostics, Diagnostic{DiagnosticBundleRejected, err.Error()})
 		return result, nil
 	}
-	var candidates []entitlements.Binding
+	var installed installedTrust
 	if len(bundle.Grants) > 0 {
-		if candidates, err = a.candidateBindings(ctx, tx); err != nil {
+		if installed, err = a.installedTrust(ctx, tx); err != nil {
 			return result, err
 		}
 	}
-	grants, snapshots, rejected := verifyBundle(bundle, a.trust, a.mode, candidates, a.now().UTC())
+	grants, snapshots, rejected := verifyBundle(bundle, a.trust, a.mode, installed, a.now().UTC())
 	result.Diagnostics = append(result.Diagnostics, rejected...)
 	if len(grants)+len(snapshots) > 0 {
 		if err := model.LockPluginEntitlementImportTx(ctx, tx); err != nil {
@@ -205,13 +205,15 @@ type indexedRevocations struct {
 }
 
 // verifyBundle checks signatures and bindings without writing anything and
-// returns the accepted documents in import order. The grant reason stays
-// deliberately coarse: it says neither which binding nor which check failed.
-func verifyBundle(bundle Bundle, trust entitlements.TrustStore, mode entitlements.TrustClass, candidates []entitlements.Binding, now time.Time) ([]indexedGrant, []indexedRevocations, []Diagnostic) {
+// returns the accepted documents in import order. A grant is verified with
+// the trust of its candidate binding's plugin, a revocation snapshot with
+// trust. The grant reason stays deliberately coarse: it says neither which
+// binding nor which check failed.
+func verifyBundle(bundle Bundle, trust entitlements.TrustStore, mode entitlements.TrustClass, installed installedTrust, now time.Time) ([]indexedGrant, []indexedRevocations, []Diagnostic) {
 	var diagnostics []Diagnostic
 	grants := make([]indexedGrant, 0, len(bundle.Grants))
 	for i, encoded := range bundle.Grants {
-		verified, matched := matchGrant(encoded, trust, mode, candidates, now)
+		verified, matched := matchGrant(encoded, mode, installed, now)
 		if !matched {
 			diagnostics = append(diagnostics, Diagnostic{DiagnosticGrantRejected, fmt.Sprintf("grant %d is invalid or has no exact installed binding", i)})
 			continue
@@ -252,25 +254,33 @@ func verifyBundle(bundle Bundle, trust entitlements.TrustStore, mode entitlement
 	return grants, snapshots, diagnostics
 }
 
-func matchGrant(encoded []byte, trust entitlements.TrustStore, mode entitlements.TrustClass, candidates []entitlements.Binding, now time.Time) (entitlements.Grant, bool) {
-	for _, candidate := range candidates {
-		if verified, err := entitlements.VerifyGrant(encoded, trust, mode, candidate, now); err == nil {
+func matchGrant(encoded []byte, mode entitlements.TrustClass, installed installedTrust, now time.Time) (entitlements.Grant, bool) {
+	for _, binding := range installed.bindings {
+		if verified, err := entitlements.VerifyGrant(encoded, installed.trust[binding.PluginID], mode, binding, now); err == nil {
 			return verified, true
 		}
 	}
 	return entitlements.Grant{}, false
 }
 
-// candidateBindings returns, for every installation Core can serve whose
+// installedTrust is what a bundle is verified against: the candidate
+// bindings of the installations and the trust each plugin's licences are
+// verified against, keyed by plugin ID.
+type installedTrust struct {
+	bindings []entitlements.Binding
+	trust    map[string]entitlements.TrustStore
+}
+
+// installedTrust returns, for every installation Core can serve whose
 // package requires an entitlement, the installation scope, which an
 // installation-wide grant fits even before any organization is enabled, and
-// the binding of each organization enablement.
-func (a *Adapter) candidateBindings(ctx context.Context, tx model.Tx) ([]entitlements.Binding, error) {
+// the binding of each organization enablement, with the trust of its plugin.
+func (a *Adapter) installedTrust(ctx context.Context, tx model.Tx) (installedTrust, error) {
 	installations, err := model.ListPluginInstallations(ctx, tx)
 	if err != nil {
-		return nil, err
+		return installedTrust{}, err
 	}
-	candidates := []entitlements.Binding{}
+	installed := installedTrust{bindings: []entitlements.Binding{}, trust: map[string]entitlements.TrustStore{}}
 	for _, installation := range installations {
 		switch installation.State {
 		case model.PluginInstallationInstalled, model.PluginInstallationActive, model.PluginInstallationDisabled:
@@ -279,28 +289,29 @@ func (a *Adapter) candidateBindings(ctx context.Context, tx model.Tx) ([]entitle
 		}
 		pkg, err := model.GetPluginPackage(ctx, tx, installation.PackageSHA256)
 		if err != nil {
-			return nil, err
+			return installedTrust{}, err
 		}
 		manifest, err := plugins.DecodeManifest(pkg.Manifest)
 		if err != nil {
-			return nil, fmt.Errorf("decode installed plugin manifest: %w", err)
+			return installedTrust{}, fmt.Errorf("decode installed plugin manifest: %w", err)
 		}
 		if manifest.Entitlement == nil || manifest.Entitlement.Mode != plugins.EntitlementRequired {
 			continue
 		}
-		candidates = append(candidates, entitlements.Binding{PluginID: installation.PluginID, InstallationID: installation.InstallationID, DeclaredFeatures: slices.Clone(manifest.Entitlement.Features)})
+		installed.trust[installation.PluginID] = a.trust
+		installed.bindings = append(installed.bindings, entitlements.Binding{PluginID: installation.PluginID, InstallationID: installation.InstallationID, DeclaredFeatures: slices.Clone(manifest.Entitlement.Features)})
 		for _, enablement := range installation.Organizations {
 			organization, err := a.db.GetOrg(ctx, tx, enablement.OrgID)
 			if err != nil {
-				return nil, fmt.Errorf("resolve enabled organization: %w", err)
+				return installedTrust{}, fmt.Errorf("resolve enabled organization: %w", err)
 			}
-			candidates = append(candidates, entitlements.Binding{PluginID: installation.PluginID, InstallationID: installation.InstallationID, OrganizationID: organization.Uuid, DeclaredFeatures: slices.Clone(manifest.Entitlement.Features)})
-			if len(candidates) > maxCandidateBindings {
-				return nil, errors.New("too many installed entitlement bindings")
+			installed.bindings = append(installed.bindings, entitlements.Binding{PluginID: installation.PluginID, InstallationID: installation.InstallationID, OrganizationID: organization.Uuid, DeclaredFeatures: slices.Clone(manifest.Entitlement.Features)})
+			if len(installed.bindings) > maxCandidateBindings {
+				return installedTrust{}, errors.New("too many installed entitlement bindings")
 			}
 		}
 	}
-	return candidates, nil
+	return installed, nil
 }
 
 // binding is the signed-grant binding of the installation the caller's
@@ -337,9 +348,9 @@ func (a *Adapter) GrantStatuses(ctx context.Context, tx model.Tx, installation u
 	})
 }
 
-func (a *Adapter) verifier(binding entitlements.Binding) model.PluginGrantVerifier {
+func (a *Adapter) verifier(binding entitlements.Binding, trust entitlements.TrustStore) model.PluginGrantVerifier {
 	return func(raw []byte, effectiveNow time.Time) (entitlements.Grant, error) {
-		return entitlements.VerifyGrant(raw, a.trust, a.mode, binding, effectiveNow)
+		return entitlements.VerifyGrant(raw, trust, a.mode, binding, effectiveNow)
 	}
 }
 
@@ -371,8 +382,9 @@ func (a *Adapter) ResolveEntitlement(ctx context.Context, org string, item plugi
 	}
 	access := baseAccess(state)
 	now := a.now().UTC()
+	verify := a.verifier(binding, a.trust)
 	for _, feature := range binding.DeclaredFeatures {
-		decision, err := model.DecidePluginEntitlementTx(ctx, a.db, tx, binding, feature, access, now, a.verifier(binding))
+		decision, err := model.DecidePluginEntitlementTx(ctx, a.db, tx, binding, feature, access, now, verify)
 		if err != nil {
 			return status, err
 		}
@@ -381,7 +393,7 @@ func (a *Adapter) ResolveEntitlement(ctx context.Context, org string, item plugi
 		if decision.Forward && !decision.Read && enabled(ctx, tx, org, item) {
 			activate := access
 			activate.Activate = true
-			decision, err = model.DecidePluginEntitlementTx(ctx, a.db, tx, binding, feature, activate, now, a.verifier(binding))
+			decision, err = model.DecidePluginEntitlementTx(ctx, a.db, tx, binding, feature, activate, now, verify)
 			if err != nil {
 				return status, err
 			}
@@ -424,7 +436,8 @@ func (a *Adapter) Guard(ctx context.Context, db model.Databaser, tx model.Tx, or
 	}
 	access := baseAccess(state)
 	now := a.now().UTC()
-	decision, err := model.DecidePluginEntitlementTx(ctx, db, tx, binding, feature, access, now, a.verifier(binding))
+	verify := a.verifier(binding, a.trust)
+	decision, err := model.DecidePluginEntitlementTx(ctx, db, tx, binding, feature, access, now, verify)
 	if err != nil {
 		return err
 	}
@@ -453,7 +466,7 @@ func (a *Adapter) Guard(ctx context.Context, db model.Databaser, tx model.Tx, or
 	if mutating && !safety {
 		activate := access
 		activate.Activate = true
-		if _, err := model.DecidePluginEntitlementTx(ctx, db, tx, binding, feature, activate, now, a.verifier(binding)); err != nil {
+		if _, err := model.DecidePluginEntitlementTx(ctx, db, tx, binding, feature, activate, now, verify); err != nil {
 			return err
 		}
 	}

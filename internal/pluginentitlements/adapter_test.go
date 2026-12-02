@@ -89,7 +89,7 @@ func TestVerifyBundleSkipsOnlyRejectedDocuments(t *testing.T) {
 		},
 		Revocations: [][]byte{{0xd2, 0x80}},
 	}
-	grants, snapshots, diagnostics := verifyBundle(bundle, trust, entitlements.Production, []entitlements.Binding{installed}, now)
+	grants, snapshots, diagnostics := verifyBundle(bundle, trust, entitlements.Production, installedTrust{bindings: []entitlements.Binding{installed}, trust: map[string]entitlements.TrustStore{testPlugin: trust}}, now)
 
 	require.Len(t, grants, 1)
 	require.Equal(t, 0, grants[0].index)
@@ -112,7 +112,7 @@ func TestVerifyBundleWithoutInstalledBindingRejectsEveryGrant(t *testing.T) {
 		Keys: []entitlements.Key{{ID: pinned.kid, PublicKey: public, Purposes: []entitlements.Purpose{entitlements.GrantPurpose}}},
 	}}}
 	removed := entitlements.Binding{PluginID: testPlugin, InstallationID: uuid.New(), OrganizationID: uuid.New(), DeclaredFeatures: []string{"feature-a"}}
-	grants, _, diagnostics := verifyBundle(Bundle{Grants: [][]byte{pinned.sign(t, removed, entitlements.Production)}}, trust, entitlements.Production, nil, now)
+	grants, _, diagnostics := verifyBundle(Bundle{Grants: [][]byte{pinned.sign(t, removed, entitlements.Production)}}, trust, entitlements.Production, installedTrust{}, now)
 	require.Empty(t, grants)
 	require.Equal(t, []Diagnostic{{DiagnosticGrantRejected, "grant 0 is invalid or has no exact installed binding"}}, diagnostics)
 }
