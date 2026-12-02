@@ -3,7 +3,6 @@ package model
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -11,7 +10,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/stellwerk-labs/platform-orchestrator-cp/internal/opt"
-	"github.com/stellwerk-labs/platform-orchestrator-cp/shared/v3/genclient"
 )
 
 // Codes of a refused custody hand-over, one per precondition. Unsettled
@@ -235,12 +233,8 @@ func checkEnvironmentCustodyHandoff(ctx context.Context, db Databaser, tx Tx, en
 		}
 		return nil, err
 	}
-	state, err := json.Marshal(from.StateStorageConfiguration)
-	if err != nil {
-		return nil, err
-	}
-	kind, digest, err := genclient.StateStorageConfigurationDigest(state)
-	if err != nil || string(kind) != from.StateStorageType || string(kind) != value.NativeTarget.StateBackendType || digest != value.NativeTarget.StateConfigurationDigest {
+	kind, digest, err := from.StateStorageDigest()
+	if err != nil || kind != value.NativeTarget.StateBackendType || digest != value.NativeTarget.StateConfigurationDigest {
 		return nil, ErrConflict{Code: CustodyHandoffStateDiffers, Message: "the current Runner's state configuration differs from the target's or cannot be verified"}
 	}
 	return from, nil

@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/stellwerk-labs/golib/hlogger"
 
 	"github.com/stellwerk-labs/platform-orchestrator-cp/internal/opt"
+	"github.com/stellwerk-labs/platform-orchestrator-cp/shared/v3/genclient"
 )
 
 type Runner struct {
@@ -27,6 +29,24 @@ type Runner struct {
 	RunnerConfigurationSecret *RunnerConfigurationSecret
 	StateStorageType          string
 	StateStorageConfiguration map[string]interface{}
+}
+
+// StateStorageDigest returns the type and digest of the Runner's state
+// configuration, which Native custody compares. It fails when the
+// configuration cannot be digested or is not of the Runner's state storage type.
+func (r *Runner) StateStorageDigest() (string, string, error) {
+	raw, err := json.Marshal(r.StateStorageConfiguration)
+	if err != nil {
+		return "", "", err
+	}
+	kind, digest, err := genclient.StateStorageConfigurationDigest(raw)
+	if err != nil {
+		return "", "", err
+	}
+	if string(kind) != r.StateStorageType {
+		return "", "", fmt.Errorf("state configuration type %q is not the Runner's state storage type %q", kind, r.StateStorageType)
+	}
+	return string(kind), digest, nil
 }
 
 type RunnerConfigurationSecret struct {

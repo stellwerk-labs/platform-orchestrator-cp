@@ -2,11 +2,9 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 
 	"github.com/google/uuid"
 	"github.com/stellwerk-labs/platform-orchestrator-cp/internal/model"
-	"github.com/stellwerk-labs/platform-orchestrator-cp/shared/v3/genclient"
 )
 
 func (s *Server) nativeFirstEnvironmentRunner(ctx context.Context, tx model.Tx, org, project, kind string) (*model.Runner, error) {
@@ -58,12 +56,7 @@ func validateNativeFirstRunner(runner *model.Runner) error {
 	if err := validateRunnerNativeExecution(runner.RunnerConfiguration); err != nil {
 		return model.NewErrConflict("Native-first Runner configuration is unavailable: " + err.Error())
 	}
-	raw, err := json.Marshal(runner.StateStorageConfiguration)
-	if err != nil {
-		return model.NewErrConflict("Native-first Runner state configuration is unavailable")
-	}
-	kind, _, err := genclient.StateStorageConfigurationDigest(raw)
-	if err != nil || string(kind) != runner.StateStorageType {
+	if _, _, err := runner.StateStorageDigest(); err != nil {
 		return model.NewErrConflict("Native-first Runner state configuration is unavailable")
 	}
 	return nil

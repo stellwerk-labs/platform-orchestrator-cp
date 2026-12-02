@@ -70,12 +70,8 @@ func checkNativeExecutionTarget(ctx context.Context, db Databaser, tx Tx, env *E
 		!slices.Contains(*config.SupportedProtocols, "stellwerk.pipeline.plan-apply/v2") {
 		return nil, NewErrConflict("native Runner profile changed before admission")
 	}
-	state, err := json.Marshal(runner.StateStorageConfiguration)
-	if err != nil {
-		return nil, NewErrConflict("native Runner state configuration is unavailable")
-	}
-	kind, digest, err := genclient.StateStorageConfigurationDigest(state)
-	if err != nil || string(kind) != runner.StateStorageType || string(kind) != target.StateBackendType || digest != target.StateConfigurationDigest {
+	kind, digest, err := runner.StateStorageDigest()
+	if err != nil || kind != target.StateBackendType || digest != target.StateConfigurationDigest {
 		return nil, NewErrConflict("native Runner state backend changed before admission")
 	}
 	return runner, nil

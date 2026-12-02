@@ -45,13 +45,8 @@ func CheckNativeFirstRunnerAssignment(ctx context.Context, tx Tx, env *Environme
 	if err != nil || anchor == nil {
 		return err
 	}
-	state, err := json.Marshal(runner.StateStorageConfiguration)
-	if err != nil {
-		return err
-	}
-	kind, digest, err := genclient.StateStorageConfigurationDigest(state)
-	if err != nil || string(kind) != runner.StateStorageType || anchor.RunnerUUID != runner.Uuid ||
-		anchor.StateBackendType != string(kind) || anchor.StateConfigurationDigest != digest {
+	kind, digest, err := runner.StateStorageDigest()
+	if err != nil || anchor.RunnerUUID != runner.Uuid || anchor.StateBackendType != kind || anchor.StateConfigurationDigest != digest {
 		return NewErrConflict("Native-first Runner custody changed; explicit handoff is required")
 	}
 	return nil
