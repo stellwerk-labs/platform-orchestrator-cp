@@ -102,3 +102,7 @@ A public candidate identity is immutable even if a source gate fails before arti
 migration must advance it. Plugin dispatches carry no admission epoch, so any
 check that must start "after" an event needs an explicit record of the
 dispatches before it.
+
+## 2026-12-02: A lock test must let the holder write
+
+`TestEnvironmentCustodyHandoffWaitsForTheAdmissionLock` held the lock but wrote nothing, so it passed even with the busy check before the lock. Hold a real writer inside the lock (here by holding the provider lifecycle row it takes next) and assert on what it wrote.

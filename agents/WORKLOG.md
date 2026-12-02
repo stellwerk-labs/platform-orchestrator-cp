@@ -218,3 +218,9 @@ Prepared the rc2 README entry and release note after the reviewed, signed test-o
 - Validated against a disposable PostgreSQL (and Vault for the Runner test):
   model and api integration packages, unit tests, lint, `make generate`.
 See DECISIONS.md and LEARNINGS.md.
+
+## 2026-12-02: Custody hand-over review follow-ups (Control Plane)
+
+- A test keeps a real admission inside the Environment lock while the hand-over waits and requires `environment_busy` once it commits; it fails if the busy check runs before the lock, which the earlier lock test did not catch.
+- `Runner.StateStorageDigest` replaces four copies of marshal, digest and type check; decisions unchanged.
+- Validated against a disposable PostgreSQL and Vault: the touched model and api integration tests, unit tests and the CI-pinned lint (v2.14.0). See LEARNINGS.md.
