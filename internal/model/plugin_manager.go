@@ -65,7 +65,7 @@ type PluginPackage struct {
 	PluginID       string          `json:"plugin_id"`
 	Version        string          `json:"version"`
 	Manifest       json.RawMessage `json:"manifest"`
-	// PluginManifest is the package manifest whose SHA-256 is ManifestSHA256,
+	// PluginManifest is the plugin manifest whose SHA-256 is ManifestSHA256,
 	// nil for a package registered without it.
 	PluginManifest []byte    `json:"plugin_manifest,omitempty"`
 	CreatedAt      time.Time `json:"created_at"`
@@ -400,7 +400,7 @@ func InsertPluginPackage(ctx context.Context, tx Tx, item PluginPackage) error {
 	return err
 }
 
-// AttachPluginManifest stores the package manifest of a package registered
+// AttachPluginManifest stores the plugin manifest of a package registered
 // without it. The database refuses bytes whose SHA-256 is not the package
 // digest.
 func AttachPluginManifest(ctx context.Context, tx Tx, digest string, pluginManifest []byte) error {

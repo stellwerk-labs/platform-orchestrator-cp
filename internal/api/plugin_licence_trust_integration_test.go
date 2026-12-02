@@ -91,9 +91,9 @@ func trustDocument(t *testing.T, class entitlements.TrustClass, plugin string, k
 	return map[string]any{"schema_version": 1, "trust_class": class, "issuers": []any{map[string]any{"id": "development.example", "plugin_ids": []string{plugin}, "keys": trusted}}}
 }
 
-// packageManifestOf is the package manifest of item's release that brings
+// pluginManifestOf is the plugin manifest of item's release that brings
 // trust for its plugin.
-func packageManifestOf(t *testing.T, item plugins.Installation, trust map[string]any) []byte {
+func pluginManifestOf(t *testing.T, item plugins.Installation, trust map[string]any) []byte {
 	t.Helper()
 	raw, err := json.Marshal(map[string]any{"schemaVersion": 1, "pluginId": item.ID, "pluginVersion": item.Version, "runtimeProfile": "native-static-v1", "protocolVersion": 1,
 		"entitlement": map[string]any{"mode": item.Entitlement.Mode, "features": item.Entitlement.Features, "limits": item.Entitlement.Limits, "trust": trust}})
@@ -141,24 +141,24 @@ func newLicenceTrustFixture(t *testing.T, trustFile map[string]any) *licenceTrus
 }
 
 // install installs and activates item for acme under the digest of its
-// package manifest, registered without the manifest as an older octl does.
-func (f *licenceTrustFixture) install(item plugins.Installation, packageManifest []byte) uuid.UUID {
+// plugin manifest, registered without the manifest as an older octl does.
+func (f *licenceTrustFixture) install(item plugins.Installation, pluginManifest []byte) uuid.UUID {
 	f.t.Helper()
-	item.ManifestSHA256 = sha256Hex(packageManifest)
+	item.ManifestSHA256 = sha256Hex(pluginManifest)
 	installed := installPlugin(f.t, f.db, item)
 	require.NoError(f.t, f.manager.Refresh(f.t.Context()))
 	return uuid.MustParse(installed.InstallationID)
 }
 
-// register pushes item's package with its package manifest. For a package
+// register pushes item's package with its plugin manifest. For a package
 // registered without it, this attaches it.
-func (f *licenceTrustFixture) register(item plugins.Installation, packageManifest []byte) string {
+func (f *licenceTrustFixture) register(item plugins.Installation, pluginManifest []byte) string {
 	f.t.Helper()
 	manifest, err := json.Marshal(item.Manifest())
 	require.NoError(f.t, err)
-	digest := sha256Hex(packageManifest)
+	digest := sha256Hex(pluginManifest)
 	decode[PluginPackage](f.t, f.api.call(pluginOperator, http.MethodPost, "/plugin-packages", uuid.NewString(), PluginPackagePush{
-		ExpectedRevision: f.api.revision(), Reason: "Register the package manifest", ManifestSha256: digest, Manifest: manifest, PluginManifest: &packageManifest}), http.StatusCreated)
+		ExpectedRevision: f.api.revision(), Reason: "Register the plugin manifest", ManifestSha256: digest, Manifest: manifest, PluginManifest: &pluginManifest}), http.StatusCreated)
 	return digest
 }
 
@@ -229,7 +229,7 @@ func TestPackageTrustLicensesThePluginWithoutATrustFile(t *testing.T) {
 	f := newLicenceTrustFixture(t, nil)
 	key := newLicenceKey(t, "workflow-2026")
 	item := licensedWorkflow()
-	manifest := packageManifestOf(t, item, trustDocument(t, entitlements.Development, item.ID, key))
+	manifest := pluginManifestOf(t, item, trustDocument(t, entitlements.Development, item.ID, key))
 	id := f.install(item, manifest)
 	f.register(item, manifest)
 
@@ -254,8 +254,8 @@ func TestOnePluginsPackageTrustNeverLicensesAnother(t *testing.T) {
 	f := newLicenceTrustFixture(t, nil)
 	workflowKey, secondKey := newLicenceKey(t, "workflow-2026"), newLicenceKey(t, "second-2026")
 	workflow, second := licensedWorkflow(), licensedSecond()
-	workflowManifest := packageManifestOf(t, workflow, trustDocument(t, entitlements.Development, workflow.ID, workflowKey))
-	secondManifest := packageManifestOf(t, second, trustDocument(t, entitlements.Development, second.ID, secondKey))
+	workflowManifest := pluginManifestOf(t, workflow, trustDocument(t, entitlements.Development, workflow.ID, workflowKey))
+	secondManifest := pluginManifestOf(t, second, trustDocument(t, entitlements.Development, second.ID, secondKey))
 	workflowID, secondID := f.install(workflow, workflowManifest), f.install(second, secondManifest)
 	f.register(workflow, workflowManifest)
 	f.register(second, secondManifest)
@@ -271,12 +271,12 @@ func TestOnePluginsPackageTrustNeverLicensesAnother(t *testing.T) {
 
 // The licence trust a package brings replaces the operator's trust file for
 // its plugin; the two are never combined. A grant only the file trusts no
-// longer verifies once the package manifest is registered.
+// longer verifies once the plugin manifest is registered.
 func TestPackageTrustReplacesTheTrustFile(t *testing.T) {
 	operatorKey, packageKey := newLicenceKey(t, "operator-2026"), newLicenceKey(t, "package-2026")
 	item := licensedWorkflow()
 	f := newLicenceTrustFixture(t, trustDocument(t, entitlements.Development, item.ID, operatorKey))
-	manifest := packageManifestOf(t, item, trustDocument(t, entitlements.Development, item.ID, packageKey))
+	manifest := pluginManifestOf(t, item, trustDocument(t, entitlements.Development, item.ID, packageKey))
 	id := f.install(item, manifest)
 	require.Equal(t, 1, f.importGrants(operatorKey.grant(t, item.ID, id, f.acme, f.base)).ImportedGrants)
 	require.Equal(t, "valid", f.state(item.ID))
@@ -296,7 +296,7 @@ func TestPackageTrustOfAnotherClassVerifiesNoGrant(t *testing.T) {
 	key := newLicenceKey(t, "workflow-2026")
 	item := licensedWorkflow()
 	f := newLicenceTrustFixture(t, trustDocument(t, entitlements.Development, item.ID, key))
-	manifest := packageManifestOf(t, item, trustDocument(t, entitlements.Production, item.ID, key))
+	manifest := pluginManifestOf(t, item, trustDocument(t, entitlements.Production, item.ID, key))
 	id := f.install(item, manifest)
 	require.Equal(t, 1, f.importGrants(key.grant(t, item.ID, id, f.acme, f.base)).ImportedGrants)
 	require.Equal(t, "valid", f.state(item.ID))
@@ -315,14 +315,14 @@ func TestUpgradeSwitchesTheLicenceTrustAtActivation(t *testing.T) {
 	f := newLicenceTrustFixture(t, nil)
 	retired, current := newLicenceKey(t, "workflow-2025"), newLicenceKey(t, "workflow-2026")
 	item := licensedWorkflow()
-	predecessor := packageManifestOf(t, item, trustDocument(t, entitlements.Development, item.ID, retired, current))
+	predecessor := pluginManifestOf(t, item, trustDocument(t, entitlements.Development, item.ID, retired, current))
 	id := f.install(item, predecessor)
 	f.register(item, predecessor)
 	require.Equal(t, 1, f.importGrants(retired.grant(t, item.ID, id, f.acme, f.base)).ImportedGrants)
 
 	successor := item
 	successor.Version = "1.1.0"
-	digest := f.register(successor, packageManifestOf(t, successor, trustDocument(t, entitlements.Development, item.ID, current)))
+	digest := f.register(successor, pluginManifestOf(t, successor, trustDocument(t, entitlements.Development, item.ID, current)))
 	path := "/plugin-installations/" + id.String()
 	decode[PluginInstallation](t, f.api.call(pluginOperator, http.MethodPost, path+"/upgrade", uuid.NewString(),
 		PluginInstallationUpgrade{ExpectedRevision: f.api.revision(), Reason: "Upgrade the plugin", PackageSha256: digest}), http.StatusOK)
@@ -338,7 +338,7 @@ func TestUpgradeSwitchesTheLicenceTrustAtActivation(t *testing.T) {
 }
 
 // Only a package the running plugin proved at activation brings trust. A
-// Plugin Manager writer can register a package manifest with a key of his own
+// Plugin Manager writer can register a plugin manifest with a key of his own
 // and install it, but while it is never activated the key neither licenses
 // nor revokes, so it cannot make the plugin's genuine snapshots stale later.
 func TestAnUnprovenPackageBringsNoTrust(t *testing.T) {
@@ -347,7 +347,7 @@ func TestAnUnprovenPackageBringsNoTrust(t *testing.T) {
 	second := licensedSecond()
 	forgery := second
 	forgery.Version = "9.9.9"
-	digest := f.register(forgery, packageManifestOf(t, forgery, trustDocument(t, entitlements.Development, second.ID, forged)))
+	digest := f.register(forgery, pluginManifestOf(t, forgery, trustDocument(t, entitlements.Development, second.ID, forged)))
 	installed := decode[PluginInstallation](t, f.api.call(pluginOperator, http.MethodPost, "/plugin-installations", uuid.NewString(),
 		PluginInstallationCreate{ExpectedRevision: f.api.revision(), Reason: "Install the forged package", PackageSha256: digest, BackendUrl: second.Backend}), http.StatusCreated)
 	require.Equal(t, PluginInstallationEntitlementTrustSourceOperatorFile, installed.Entitlement.TrustSource)
@@ -357,7 +357,7 @@ func TestAnUnprovenPackageBringsNoTrust(t *testing.T) {
 	f.step(http.MethodPost, path+"/actions/uninstall", http.StatusOK, command(f.api.revision(), "Uninstall the forged package"))
 	f.step(http.MethodDelete, path, http.StatusOK, command(f.api.revision(), "Purge the forged package"))
 
-	manifest := packageManifestOf(t, second, trustDocument(t, entitlements.Development, second.ID, genuine))
+	manifest := pluginManifestOf(t, second, trustDocument(t, entitlements.Development, second.ID, genuine))
 	id := f.install(second, manifest)
 	f.register(second, manifest)
 	issuance := uuid.New()
@@ -375,14 +375,14 @@ func TestAnUpgradeTargetBringsNoTrustBeforeActivation(t *testing.T) {
 	f := newLicenceTrustFixture(t, nil)
 	forged, genuine := newLicenceKey(t, "forged"), newLicenceKey(t, "workflow-2026")
 	item := licensedWorkflow()
-	manifest := packageManifestOf(t, item, trustDocument(t, entitlements.Development, item.ID, genuine))
+	manifest := pluginManifestOf(t, item, trustDocument(t, entitlements.Development, item.ID, genuine))
 	id := f.install(item, manifest)
 	f.register(item, manifest)
 	issuance := uuid.New()
 	require.Equal(t, 1, f.importGrants(genuine.issue(t, issuance, 1, item.ID, id, f.acme, f.base)).ImportedGrants)
 	successor := item
 	successor.Version = "1.1.0"
-	digest := f.register(successor, packageManifestOf(t, successor, trustDocument(t, entitlements.Development, item.ID, forged)))
+	digest := f.register(successor, pluginManifestOf(t, successor, trustDocument(t, entitlements.Development, item.ID, forged)))
 	f.step(http.MethodPost, "/plugin-installations/"+id.String()+"/upgrade", http.StatusOK,
 		PluginInstallationUpgrade{ExpectedRevision: f.api.revision(), Reason: "Upgrade the plugin", PackageSha256: digest})
 
@@ -401,7 +401,7 @@ func TestRevocationsWhileUninstalledNeedAnImportAfterTheReinstall(t *testing.T) 
 	f := newLicenceTrustFixture(t, nil)
 	key := newLicenceKey(t, "second-2026")
 	second := licensedSecond()
-	manifest := packageManifestOf(t, second, trustDocument(t, entitlements.Development, second.ID, key))
+	manifest := pluginManifestOf(t, second, trustDocument(t, entitlements.Development, second.ID, key))
 	id := f.install(second, manifest)
 	f.register(second, manifest)
 	issuance := uuid.New()
@@ -427,8 +427,8 @@ func TestAGrantReusingAnotherPluginsIssuanceIDIsSkipped(t *testing.T) {
 	f := newLicenceTrustFixture(t, nil)
 	workflowKey, secondKey := newLicenceKey(t, "workflow-2026"), newLicenceKey(t, "second-2026")
 	workflow, second := licensedWorkflow(), licensedSecond()
-	workflowManifest := packageManifestOf(t, workflow, trustDocument(t, entitlements.Development, workflow.ID, workflowKey))
-	secondManifest := packageManifestOf(t, second, trustDocument(t, entitlements.Development, second.ID, secondKey))
+	workflowManifest := pluginManifestOf(t, workflow, trustDocument(t, entitlements.Development, workflow.ID, workflowKey))
+	secondManifest := pluginManifestOf(t, second, trustDocument(t, entitlements.Development, second.ID, secondKey))
 	workflowID, secondID := f.install(workflow, workflowManifest), f.install(second, secondManifest)
 	f.register(workflow, workflowManifest)
 	f.register(second, secondManifest)

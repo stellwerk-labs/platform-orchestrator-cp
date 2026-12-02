@@ -1,5 +1,5 @@
 -- +goose Up
--- The package manifest the plugin runtime verifies, as the exact bytes whose
+-- The plugin manifest the plugin runtime verifies, as the exact bytes whose
 -- SHA-256 is the package digest. Core reads the licence trust a package
 -- brings for its own plugin from it. Packages registered without it keep
 -- NULL.

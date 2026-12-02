@@ -15,9 +15,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// rolloutsPackageManifest is a package manifest of dev.example.rollouts 1.2.0
+// rolloutsPluginManifest is a plugin manifest of dev.example.rollouts 1.2.0
 // that requires the feature rollouts and brings production trust for itself.
-func rolloutsPackageManifest(t *testing.T) map[string]any {
+func rolloutsPluginManifest(t *testing.T) map[string]any {
 	t.Helper()
 	public, _, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
@@ -41,17 +41,17 @@ func sha256Hex(raw []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Each case breaks exactly one rule a registered package manifest must
+// Each case breaks exactly one rule a registered plugin manifest must
 // keep; the error names the rule.
-func TestPackageManifestRefusals(t *testing.T) {
+func TestPluginManifestRefusals(t *testing.T) {
 	registration := Manifest{ID: "dev.example.rollouts", Version: "1.2.0", Entitlement: &EntitlementDeclaration{Mode: EntitlementRequired, Features: []string{"rollouts"}, Limits: []string{}}}
 	encode := func(manifest map[string]any) []byte {
 		raw, err := json.Marshal(manifest)
 		require.NoError(t, err)
 		return raw
 	}
-	valid := encode(rolloutsPackageManifest(t))
-	require.NoError(t, ValidatePackageManifest(valid, sha256Hex(valid), registration))
+	valid := encode(rolloutsPluginManifest(t))
+	require.NoError(t, ValidatePluginManifest(valid, sha256Hex(valid), registration))
 
 	entitlement := func(manifest map[string]any) map[string]any { return manifest["entitlement"].(map[string]any) }
 	issuer := func(manifest map[string]any) map[string]any {
@@ -69,7 +69,7 @@ func TestPackageManifestRefusals(t *testing.T) {
 			refusal: "is not the manifest digest",
 		},
 		"larger than the runtime accepts": {
-			change:  func(manifest map[string]any) { manifest["padding"] = strings.Repeat("x", MaxPackageManifestBytes) },
+			change:  func(manifest map[string]any) { manifest["padding"] = strings.Repeat("x", MaxPluginManifestBytes) },
 			refusal: "exceeds 262144 bytes",
 		},
 		"another schema version": {
@@ -129,7 +129,7 @@ func TestPackageManifestRefusals(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			manifest := rolloutsPackageManifest(t)
+			manifest := rolloutsPluginManifest(t)
 			test.change(manifest)
 			raw := encode(manifest)
 			digest := sha256Hex(raw)
@@ -140,7 +140,7 @@ func TestPackageManifestRefusals(t *testing.T) {
 			if test.registration != nil {
 				test.registration(&expected)
 			}
-			require.ErrorContains(t, ValidatePackageManifest(raw, digest, expected), test.refusal)
+			require.ErrorContains(t, ValidatePluginManifest(raw, digest, expected), test.refusal)
 		})
 	}
 }

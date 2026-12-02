@@ -157,9 +157,9 @@ func TestPluginManagerMigrationRefusesDowngradeWithAudit(t *testing.T) {
 	require.Equal(t, int64(41), version)
 }
 
-// The database keeps a package manifest only under its own digest and
+// The database keeps a plugin manifest only under its own digest and
 // refuses a downgrade that would discard it.
-func TestPluginPackageKeepsOnlyItsOwnPackageManifest(t *testing.T) {
+func TestPluginPackageKeepsOnlyItsOwnPluginManifest(t *testing.T) {
 	db := externalOperationDatabaseWith(t)
 	ctx := t.Context()
 	own := []byte(`{"schemaVersion":1,"pluginId":"dev.example.workflow","pluginVersion":"1.0.0"}`)

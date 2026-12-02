@@ -10,42 +10,46 @@ import (
 	"github.com/stellwerk-labs/platform-orchestrator-cp/internal/entitlements"
 )
 
-// MaxPackageManifestBytes bounds a package manifest, as the plugin runtime
+// MaxPluginManifestBytes bounds a plugin manifest, as the plugin runtime
 // does.
-const MaxPackageManifestBytes = 256 << 10
+const MaxPluginManifestBytes = 256 << 10
 
-// packageManifest is what Core reads of the package manifest
-// (plugin-manifest.json): the file whose SHA-256 is the package digest, which
-// the plugin runtime verifies and the running plugin proves at activation.
-// The runtime owns the rest of its schema.
-type packageManifest struct {
-	SchemaVersion int                 `json:"schemaVersion"`
-	PluginID      string              `json:"pluginId"`
-	PluginVersion string              `json:"pluginVersion"`
-	Entitlement   *packageEntitlement `json:"entitlement"`
+// pluginManifest is what Core reads of the plugin manifest
+// (plugin-manifest.json): the signed file whose SHA-256 is the package digest,
+// which the plugin runtime verifies and the running plugin proves at
+// activation. The runtime owns the rest of its schema. The other document a
+// package registers with is the registration manifest (Manifest).
+type pluginManifest struct {
+	SchemaVersion int                        `json:"schemaVersion"`
+	PluginID      string                     `json:"pluginId"`
+	PluginVersion string                     `json:"pluginVersion"`
+	Entitlement   *pluginManifestEntitlement `json:"entitlement"`
 }
 
-// packageEntitlement is the entitlement declaration of a package manifest. A
-// package that requires a licence may bring the licence trust of its plugin.
-type packageEntitlement struct {
+// pluginManifestEntitlement is the entitlement declaration of a plugin
+// manifest. A package that requires a licence may bring the licence trust of
+// its plugin.
+type pluginManifestEntitlement struct {
 	EntitlementDeclaration
 	Trust json.RawMessage `json:"trust"`
 }
 
-// ValidatePackageManifest checks the package manifest registered with a
+// ValidatePluginManifest checks the plugin manifest registered with a
 // package: its SHA-256 is the package digest, it names the plugin and version
-// of the registration manifest and declares the same entitlement, so a
-// registration cannot drop a licence requirement the signed package states,
-// and any licence trust it brings is valid and trusts issuers for this plugin
-// only.
-func ValidatePackageManifest(raw []byte, digest string, registration Manifest) error {
-	if len(raw) > MaxPackageManifestBytes {
-		return fmt.Errorf("the package manifest exceeds %d bytes", MaxPackageManifestBytes)
+// of the registration manifest and declares the same entitlement mode,
+// features and limits, so a registration that brings it cannot drop the
+// licence requirement the signed package states, and any licence trust it
+// brings is valid and trusts issuers for this plugin only. Which operation or
+// service action requires which feature still comes from the registration
+// manifest alone, which nothing signs.
+func ValidatePluginManifest(raw []byte, digest string, registration Manifest) error {
+	if len(raw) > MaxPluginManifestBytes {
+		return fmt.Errorf("the package manifest exceeds %d bytes", MaxPluginManifestBytes)
 	}
 	if sum := sha256.Sum256(raw); hex.EncodeToString(sum[:]) != digest {
 		return fmt.Errorf("the SHA-256 of the package manifest is not the manifest digest")
 	}
-	manifest, err := decodePackageManifest(raw)
+	manifest, err := decodePluginManifest(raw)
 	if err != nil {
 		return err
 	}
@@ -63,28 +67,28 @@ func ValidatePackageManifest(raw []byte, digest string, registration Manifest) e
 	return err
 }
 
-// LicenceTrust returns the licence trust a registered package manifest
-// brings, nil without a package manifest or without trust in it.
+// LicenceTrust returns the licence trust a registered plugin manifest brings,
+// nil without a plugin manifest or without trust in it.
 func LicenceTrust(raw []byte) (*entitlements.TrustStore, error) {
 	if raw == nil {
 		return nil, nil
 	}
-	manifest, err := decodePackageManifest(raw)
+	manifest, err := decodePluginManifest(raw)
 	if err != nil {
 		return nil, err
 	}
 	return manifest.licenceTrust()
 }
 
-func decodePackageManifest(raw []byte) (packageManifest, error) {
-	var manifest packageManifest
+func decodePluginManifest(raw []byte) (pluginManifest, error) {
+	var manifest pluginManifest
 	if err := json.Unmarshal(raw, &manifest); err != nil {
-		return packageManifest{}, fmt.Errorf("decode package manifest: %w", err)
+		return pluginManifest{}, fmt.Errorf("decode package manifest: %w", err)
 	}
 	return manifest, nil
 }
 
-func sameEntitlement(declared *packageEntitlement, registered *EntitlementDeclaration) bool {
+func sameEntitlement(declared *pluginManifestEntitlement, registered *EntitlementDeclaration) bool {
 	if declared == nil || registered == nil {
 		return declared == nil && registered == nil
 	}
@@ -95,7 +99,7 @@ func sameEntitlement(declared *packageEntitlement, registered *EntitlementDeclar
 // It is a trust document of the class it states; Core's mode decides later
 // whether that class is usable. Every issuer must name exactly this plugin,
 // so a package never brings trust for another plugin.
-func (m packageManifest) licenceTrust() (*entitlements.TrustStore, error) {
+func (m pluginManifest) licenceTrust() (*entitlements.TrustStore, error) {
 	if m.Entitlement == nil || m.Entitlement.Trust == nil {
 		return nil, nil
 	}

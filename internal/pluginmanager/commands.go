@@ -299,7 +299,7 @@ func checkOrganizationLimit(ctx context.Context, tx model.Tx, installation model
 // PushPackage registers an immutable package, optionally with its package
 // manifest (pluginManifest, nil without it), the exact bytes whose SHA-256 is
 // digest. Pushing the same digest and manifest again changes nothing, except
-// that it attaches the package manifest to a package registered without it.
+// that it attaches the plugin manifest to a package registered without it.
 func (m *Manager) PushPackage(ctx context.Context, command Command, digest string, raw json.RawMessage, pluginManifest []byte) (Package, error) {
 	manifest, err := plugins.DecodeManifest(raw)
 	if err != nil {
@@ -313,7 +313,7 @@ func (m *Manager) PushPackage(ctx context.Context, command Command, digest strin
 	}
 	payload := map[string]any{"manifest_sha256": digest, "manifest": manifest}
 	if pluginManifest != nil {
-		if err := plugins.ValidatePackageManifest(pluginManifest, digest, manifest); err != nil {
+		if err := plugins.ValidatePluginManifest(pluginManifest, digest, manifest); err != nil {
 			return Package{}, invalid("plugin_package_manifest_invalid", err)
 		}
 		payload["plugin_manifest"] = pluginManifest
@@ -541,7 +541,7 @@ func (m *Manager) activate(ctx context.Context, command Command, id uuid.UUID) (
 				after.State = model.PluginInstallationActive
 			}
 			if before.TargetPackageSHA256 != "" {
-				if manifest, err = m.packageManifest(ctx, tx, before.TargetPackageSHA256); err != nil {
+				if manifest, err = m.registrationManifest(ctx, tx, before.TargetPackageSHA256); err != nil {
 					return nil, err
 				}
 				after.PackageSHA256, after.TargetPackageSHA256 = before.TargetPackageSHA256, ""
@@ -694,7 +694,7 @@ func (m *Manager) validateUpgrade(ctx context.Context, tx model.Tx, installation
 	return m.validateServed(candidate, target)
 }
 
-func (m *Manager) packageManifest(ctx context.Context, tx model.Tx, digest string) (plugins.Manifest, error) {
+func (m *Manager) registrationManifest(ctx context.Context, tx model.Tx, digest string) (plugins.Manifest, error) {
 	pkg, err := model.GetPluginPackage(ctx, tx, digest)
 	if err != nil {
 		return plugins.Manifest{}, err
@@ -703,7 +703,7 @@ func (m *Manager) packageManifest(ctx context.Context, tx model.Tx, digest strin
 }
 
 // validateServed checks that Core can serve the complete installation with
-// the package manifest.
+// the registration manifest.
 func (m *Manager) validateServed(installation model.PluginInstallation, manifest plugins.Manifest) error {
 	item := view(installation, manifest)
 	item.RequiredProtocols = manifest.RequiredProtocols
@@ -843,7 +843,7 @@ func (m *Manager) lockInstallation(ctx context.Context, tx model.Tx, id uuid.UUI
 	if err != nil {
 		return installation, plugins.Manifest{}, err
 	}
-	manifest, err := m.packageManifest(ctx, tx, installation.PackageSHA256)
+	manifest, err := m.registrationManifest(ctx, tx, installation.PackageSHA256)
 	return installation, manifest, err
 }
 

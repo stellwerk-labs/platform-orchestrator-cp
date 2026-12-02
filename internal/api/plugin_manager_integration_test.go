@@ -301,11 +301,11 @@ func TestPluginManagerOperatorAPIInstallsWithoutRestart(t *testing.T) {
 	require.Contains(t, string(last.After), `"state":"disabled"`)
 }
 
-// A package registers with the exact bytes of its package manifest, which
+// A package registers with the exact bytes of its plugin manifest, which
 // every read returns. Pushing them again changes nothing; pushing them for a
 // package registered without them attaches them, because bytes of the
 // package digest are the package's own.
-func TestPackagePushStoresThePackageManifest(t *testing.T) {
+func TestPackagePushStoresThePluginManifest(t *testing.T) {
 	db, _ := pluginDeploymentBoundaryDatabase(t)
 	iam := operatorIAM(t)
 	api := newOperatorAPI(t, pluginManagerServer(t, db, iam), iam)
@@ -320,7 +320,7 @@ func TestPackagePushStoresThePackageManifest(t *testing.T) {
 	created := push(http.StatusCreated, "1.0.0", &first)
 	require.Equal(t, first, *created.PluginManifest)
 	again := push(http.StatusCreated, "1.0.0", &first)
-	require.Equal(t, *created.Revision, *again.Revision, "the same package and package manifest change nothing")
+	require.Equal(t, *created.Revision, *again.Revision, "the same package and plugin manifest change nothing")
 	require.Equal(t, first, *again.PluginManifest)
 
 	unattached := push(http.StatusCreated, "1.1.0", nil)
