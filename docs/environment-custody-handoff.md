@@ -117,3 +117,14 @@ Environment that is not Native-first: without a Runner (`runner_id: null`) it
 adopts its Native Runner on its next deploy, with one it needs a hand-over. The
 checks for a single Environment stay the hand-over's dry run and
 `refresh_runner?dry_run=true`. See `openapi/installation-maintenance.yaml`.
+
+## Upgrade notes
+
+- An Environment that never had a Runner, whose rules at the top specificity
+  select both a job Runner and a Native Runner, used to get the job Runner
+  whose ID sorts first on its first deploy. `refresh_runner`, and with it that
+  deploy, now refuses such rules as ambiguous, as creating an Environment
+  already did. Make the rules select one Runner.
+- An Environment that an earlier refresh assigned the Native Runner without a
+  hand-over cannot deploy. Hand it over; if the Data Plane answers
+  `current_runner_differs`, follow the remedy above.

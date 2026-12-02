@@ -360,6 +360,12 @@ func TestRunnerlessEnvironmentAdoptsOnlyWithoutRecordedDeployments(t *testing.T)
 		adopts bool
 	}{
 		{"admitted Deployment", func(t *testing.T, f custodyHandoff) { f.settleJobRunnerAdmission(t) }, false},
+		{"unsettled admission", func(t *testing.T, f custodyHandoff) {
+			written := f.admission
+			written.NativeTarget = nil
+			_, err := model.AuthorizeDeploymentAdmission(t.Context(), f.db, written)
+			require.NoError(t, err)
+		}, false},
 		{"plugin Deployment", func(t *testing.T, f custodyHandoff) { f.completePluginDispatch(t, f.recordPluginDispatch(t)) }, false},
 		{"open plugin dispatch", func(t *testing.T, f custodyHandoff) { f.recordPluginDispatch(t) }, true},
 	} {
@@ -381,6 +387,20 @@ func TestRunnerlessEnvironmentAdoptsOnlyWithoutRecordedDeployments(t *testing.T)
 			require.False(t, env.NativeFirstEligible)
 		})
 	}
+}
+
+// Rules that tie a job Runner and a Native Runner at the top specificity are
+// ambiguous for an Environment without a Runner, as they are at creation.
+// Before adoption, its first deploy took whichever Runner sorted first.
+func TestRunnerlessEnvironmentRefusesTiedJobAndNativeRules(t *testing.T) {
+	f := custodyHandoffFixture(t)
+	f.exec(t, `UPDATE envs SET runner_id=NULL WHERE org_id=$1 AND uuid=$2`)
+	nativeFirstRules(t, f.db, f.request.OrgID, model.RunnerRule{RunnerId: f.legacy.Id}, model.RunnerRule{RunnerId: f.native.Id})
+	response := nativeFirstRequest(nativeFirstRouter(t, f.db, &hmessaging.RecordingPublisher{}), http.MethodPost,
+		"/orgs/"+f.request.OrgID+"/projects/project/envs/development/actions/refresh_runner", nil)
+	require.Equal(t, http.StatusConflict, response.Code, response.Body.String())
+	require.Contains(t, response.Body.String(), "must select one unambiguous registration")
+	require.False(t, f.state(t).Environment.RunnerId.IsSet())
 }
 
 func TestNativeFirstCreationRechecksDisabledRunnerAfterItsLock(t *testing.T) {
