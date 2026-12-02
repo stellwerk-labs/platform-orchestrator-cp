@@ -288,6 +288,7 @@ func TestPackageTrustReplacesTheTrustFile(t *testing.T) {
 	source, state := f.licence(id)
 	require.Equal(t, PluginInstallationEntitlementTrustSourcePackage, source)
 	require.Equal(t, PluginEntitlementGrantStateUntrusted, state)
+	require.Zero(t, f.importGrants(operatorKey.issue(t, uuid.New(), 2, item.ID, id, f.acme, f.base)).ImportedGrants, "an import does not combine them either")
 }
 
 // A package trust of another class than Core's mode verifies no grant, and
@@ -502,4 +503,58 @@ func TestAPackageTrustThatNoLongerParsesDegradesOnlyItsPlugin(t *testing.T) {
 	read := decode[PluginInstallation](t, f.api.call(pluginOperator, http.MethodGet, "/plugin-installations/"+brokenID.String(), "", nil), http.StatusOK)
 	require.Equal(t, PluginInstallationEntitlementTrustSourcePackage, read.Entitlement.TrustSource)
 	require.Len(t, decode[PluginInstallationPage](t, f.api.call(pluginOperator, http.MethodGet, "/plugin-installations", "", nil), http.StatusOK).Items, 2)
+}
+
+// A disabled installation still serves the package the running plugin
+// proved, so its trust keeps deciding: the operator read and discovery show
+// the grant valid, and safety work, which a disabled installation keeps,
+// proceeds under the feature the grant activated.
+func TestADisabledInstallationKeepsItsPackageTrust(t *testing.T) {
+	f := newLicenceTrustFixture(t, nil)
+	key := newLicenceKey(t, "workflow-2026")
+	item := licensedWorkflow()
+	manifest := pluginManifestOf(t, item, trustDocument(t, entitlements.Development, item.ID, key))
+	id := f.install(item, manifest)
+	f.register(item, manifest)
+	require.Equal(t, 1, f.importGrants(key.grant(t, item.ID, id, f.acme, f.base)).ImportedGrants)
+	effect := func(safety bool) {
+		t.Helper()
+		served, _, found := f.registry.Installation(t.Context(), "acme", item.ID)
+		require.True(t, found)
+		tx, err := f.server.pluginEffectDatabase("acme", served, "effect.commit", safety).BeginTx(t.Context(), nil)
+		require.NoError(t, err)
+		require.NoError(t, tx.Commit())
+	}
+	effect(false)
+
+	f.step(http.MethodPost, "/plugin-installations/"+id.String()+"/actions/disable", http.StatusOK, command(f.api.revision(), "Pause the plugin"))
+	source, state := f.licence(id)
+	require.Equal(t, PluginInstallationEntitlementTrustSourcePackage, source)
+	require.Equal(t, PluginEntitlementGrantStateValid, state)
+	require.Equal(t, "valid", f.state(item.ID))
+	effect(true)
+}
+
+// A bundle is refused for lack of trust only while neither the operator file
+// nor a proven package brings any: an unproven package's trust does not
+// count, the same trust counts once the plugin proved the package.
+func TestTheNoTrustRefusalCountsOnlyProvenPackageTrust(t *testing.T) {
+	f := newLicenceTrustFixture(t, nil)
+	key := newLicenceKey(t, "second-2026")
+	item := licensedSecond()
+	digest := f.register(item, pluginManifestOf(t, item, trustDocument(t, entitlements.Development, item.ID, key)))
+	installation := decode[PluginInstallation](t, f.api.call(pluginOperator, http.MethodPost, "/plugin-installations", uuid.NewString(),
+		PluginInstallationCreate{ExpectedRevision: f.api.revision(), Reason: "Install the plugin", PackageSha256: digest, BackendUrl: item.Backend}), http.StatusCreated)
+	refused := f.importGrants(key.grant(t, item.ID, installation.InstallationId, f.acme, f.base))
+	require.Len(t, refused.Diagnostics, 1)
+	require.Equal(t, pluginentitlements.DiagnosticBundleRejected, refused.Diagnostics[0].Code)
+	require.Equal(t, "the bundle was not imported because no issuer trust is configured", refused.Diagnostics[0].Detail)
+
+	path := "/plugin-installations/" + installation.InstallationId.String()
+	fleet.serve(t, item.Backend, installation.InstallationId, digest)
+	f.step(http.MethodPost, path+"/actions/activate", http.StatusOK, command(f.api.revision(), "Activate the plugin"))
+	f.step(http.MethodPut, path+"/organizations/acme", http.StatusOK, PluginEnablementPut{ExpectedRevision: f.api.revision(), Reason: "Enable acme", State: PluginEnablementPutStateEnabled})
+	imported := f.importGrants(key.grant(t, item.ID, installation.InstallationId, f.acme, f.base))
+	require.Empty(t, imported.Diagnostics)
+	require.Equal(t, 1, imported.ImportedGrants)
 }

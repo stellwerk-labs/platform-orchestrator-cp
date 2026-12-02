@@ -400,6 +400,26 @@ func TestPackagesOfAPluginWithAPluginManifestNeedOne(t *testing.T) {
 	require.Equal(t, http.StatusCreated, push("1.1.0", false).Code, "the same digest again without it changes nothing")
 }
 
+// The idempotency fingerprint of a push covers the plugin manifest: the same
+// key replays the same request, and the same key with the plugin manifest
+// added is another request.
+func TestPackagePushReplaysOnlyTheSameRequest(t *testing.T) {
+	db, _ := pluginDeploymentBoundaryDatabase(t)
+	iam := operatorIAM(t)
+	api := newOperatorAPI(t, pluginManagerServer(t, db, iam), iam)
+	pluginManifest := []byte(`{"schemaVersion":1,"pluginId":"dev.example.other","pluginVersion":"1.0.0"}`)
+	request := PluginPackagePush{ExpectedRevision: api.revision(), Reason: "Register the package", ManifestSha256: sha256Hex(pluginManifest),
+		Manifest: json.RawMessage(`{"id":"dev.example.other","display_name":"Other","version":"1.0.0"}`)}
+	key := uuid.NewString()
+	first := api.call(pluginOperator, http.MethodPost, "/plugin-packages", key, request)
+	require.Equal(t, http.StatusCreated, first.Code, first.Body.String())
+	replay := api.call(pluginOperator, http.MethodPost, "/plugin-packages", key, request)
+	require.Equal(t, http.StatusCreated, replay.Code)
+	require.JSONEq(t, first.Body.String(), replay.Body.String())
+	request.PluginManifest = &pluginManifest
+	requireErrorCode(t, api.call(pluginOperator, http.MethodPost, "/plugin-packages", key, request), http.StatusConflict, "plugin_manager_idempotency_conflict")
+}
+
 func TestOnlyPlatformOperatorsReachThePluginManager(t *testing.T) {
 	db, grant := pluginDeploymentBoundaryDatabase(t)
 	reader := userid.NewHumanUserId()
