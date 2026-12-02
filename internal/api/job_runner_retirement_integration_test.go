@@ -7,9 +7,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
+	"github.com/stellwerk-labs/golib/hecho"
+	"github.com/stellwerk-labs/golib/hmessaging"
+	"github.com/stellwerk-labs/platform-orchestrator-iam/shared/userid"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 
+	"github.com/stellwerk-labs/platform-orchestrator-cp/internal/api/middleware"
 	"github.com/stellwerk-labs/platform-orchestrator-cp/internal/model"
 )
 
@@ -39,4 +46,61 @@ func TestRetiredJobRunnersCannotBeRegisteredOrAssigned(t *testing.T) {
 	before := f.state(t)
 	requireErrorCode(t, refresh(), http.StatusConflict, model.JobRunnerRetired)
 	require.Equal(t, before, f.state(t))
+}
+
+func TestJobRunnerRetirementPreview(t *testing.T) {
+	f := custodyHandoffFixture(t)
+	nativeFirstCreatedEnvironment(t, f.db, f.native, "native-first")
+	nativeFirstRules(t, f.db, f.request.OrgID)
+	created := nativeFirstRequest(nativeFirstRouter(t, f.db, &hmessaging.RecordingPublisher{}), http.MethodPost, "/orgs/"+f.request.OrgID+"/projects/project/envs", []byte(`{"id":"runnerless","env_type_id":"development"}`))
+	require.Equal(t, http.StatusCreated, created.Code, created.Body.String())
+	_, err := f.db.CreateOrg(t.Context(), nil, &model.Org{Id: "beta", CreatedBy: userid.InternalSystemUuid, CreatedAt: time.Now(), Source: model.OrgSourceInternal, Plan: model.OrgPlanCustom})
+	require.NoError(t, err)
+	beta := nativeFirstExtraRunner(t, f.db, "beta", "beta_pool", false)
+
+	preview, err := model.ReadJobRunnerRetirement(t.Context(), f.db)
+	require.NoError(t, err)
+	require.Equal(t, &model.JobRunnerRetirement{Organizations: []model.JobRunnerRetirementOrganization{
+		{OrgID: f.request.OrgID, JobRunners: []model.RetiringJobRunner{{ID: f.legacy.Id, Type: f.legacy.RunnerType, Environments: 1}},
+			Environments: []model.RetiringEnvironment{{ProjectID: "project", EnvID: "development", RunnerID: &f.legacy.Id}, {ProjectID: "project", EnvID: "runnerless"}}},
+		{OrgID: "beta", JobRunners: []model.RetiringJobRunner{{ID: beta.Id, Type: beta.RunnerType}}, Environments: []model.RetiringEnvironment{}},
+	}}, preview)
+
+	f.exec(t, `INSERT INTO envs(id,org_id,org_uuid,project_id,project_uuid,env_type_id,env_type_uuid,created_at,updated_at,display_name,status,labels)
+ SELECT 'bulk-'||g,org_id,org_uuid,project_id,project_uuid,env_type_id,env_type_uuid,created_at,updated_at,display_name,status,labels
+ FROM envs CROSS JOIN generate_series(1,1000) g WHERE org_id=$1 AND uuid=$2`)
+	preview, err = model.ReadJobRunnerRetirement(t.Context(), f.db)
+	require.NoError(t, err)
+	require.True(t, preview.Truncated)
+	require.Len(t, preview.Organizations[0].Environments, 1000)
+}
+
+func TestJobRunnerRetirementPreviewRequiresSettingsRead(t *testing.T) {
+	f := custodyHandoffFixture(t)
+	reader, other := userid.NewHumanUserId(), userid.NewHumanUserId()
+	iam, client := newIAMPeer(t, nil, nil)
+	iam.mu.Lock()
+	iam.holders["platform_settings_read"] = []uuid.UUID{reader}
+	iam.mu.Unlock()
+	router, err := hecho.DefaultEchoServerWithValidation(&hecho.ValidatedServerConfig{AppName: "job-runner-retirement", Logger: zap.NewNop(),
+		OpenAPIRawSchema: MustDecodeOpenApiSpec(), OpenAPISkipperFn: SkipMaintenanceOpenAPIValidation})
+	require.NoError(t, err)
+	router.Use(middleware.EchoCtxMiddleware)
+	(&Server{Database: f.db, IamClient: client, Logger: zap.NewNop()}).MapRoutes(router)
+	read := func(actor uuid.UUID) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodGet, "/platform-settings/job-runners", nil)
+		request.Header.Set("From", actor.String())
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, request)
+		return response
+	}
+	for _, actor := range []uuid.UUID{other, userid.InternalSystemUuid} {
+		require.Equal(t, http.StatusForbidden, read(actor).Code)
+	}
+	allowed := read(reader)
+	require.Equal(t, http.StatusOK, allowed.Code, allowed.Body.String())
+	require.Equal(t, "no-store", allowed.Header().Get("Cache-Control"))
+	require.JSONEq(t, `{"organizations":[{"org_id":"`+f.request.OrgID+`",
+		"job_runners":[{"id":"legacy_pool","type":"kubernetes-agent","environments":1}],
+		"environments":[{"project_id":"project","env_id":"development","runner_id":"legacy_pool"}]}],"truncated":false}`, allowed.Body.String())
 }

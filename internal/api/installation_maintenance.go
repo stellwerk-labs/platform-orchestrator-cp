@@ -56,7 +56,7 @@ type maintenanceStatus struct {
 }
 
 func SkipMaintenanceOpenAPIValidation(c echo.Context) bool {
-	return c.Path() == "/plugins/:pluginId/maintenance" || c.Path() == "/platform-settings/maintenance-status" || hecho.DefaultOAIValidationSkipper(c)
+	return c.Path() == "/plugins/:pluginId/maintenance" || c.Path() == "/platform-settings/maintenance-status" || c.Path() == "/platform-settings/job-runners" || hecho.DefaultOAIValidationSkipper(c)
 }
 
 // readMaintenanceJSON never follows redirects or accepts an unbounded report.
