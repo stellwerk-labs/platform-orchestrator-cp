@@ -241,6 +241,18 @@ func TestEnvironmentCustodyHandoffRefusesEachPrecondition(t *testing.T) {
 	}
 }
 
+func TestEnvironmentCustodyHandoffAcceptsFailedDeletion(t *testing.T) {
+	f := custodyHandoffFixture(t)
+	_, err := f.db.UpdateEnvironment(t.Context(), nil, f.request.OrgID, "project", "development", &model.EnvironmentPatch{Status: opt.Of(model.EnvironmentStatusDeleteFailed), UpdatedAt: time.Now()})
+	require.NoError(t, err)
+	_, err = f.handOver(t.Context(), f.request)
+	require.NoError(t, err)
+	env := f.state(t).Environment
+	require.True(t, env.NativeFirstEligible)
+	require.Equal(t, f.native.Id, env.RunnerId.Must())
+	require.Equal(t, model.EnvironmentStatusDeleteFailed, env.Status, "deleting it again runs through the agent")
+}
+
 func TestEnvironmentCustodyHandoffWaitsForTheAdmissionLock(t *testing.T) {
 	f := custodyHandoffFixture(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)

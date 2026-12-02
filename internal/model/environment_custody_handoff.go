@@ -182,8 +182,10 @@ func HandOverEnvironmentCustody(ctx context.Context, db Databaser, tx Tx, value 
 // checkEnvironmentCustodyHandoff refuses with the code of the first failed
 // precondition and otherwise returns the Runner the Environment leaves.
 func checkEnvironmentCustodyHandoff(ctx context.Context, db Databaser, tx Tx, env *Environment, value EnvironmentCustodyHandoff, selectRunner NativeRunnerSelection) (*Runner, error) {
-	if env.Status != EnvironmentStatusActive {
-		return nil, ErrConflict{Code: CustodyHandoffNotActive, Message: "hand-over requires an active Environment"}
+	// An Environment whose deletion failed is handed over too, so that the
+	// agent can run the deletion its job Runner could not.
+	if env.Status != EnvironmentStatusActive && env.Status != EnvironmentStatusDeleteFailed {
+		return nil, ErrConflict{Code: CustodyHandoffNotActive, Message: "hand-over requires an active Environment or one whose deletion failed"}
 	}
 	if env.NativeFirstEligible {
 		return nil, ErrConflict{Code: CustodyHandoffAlreadyNativeFirst, Message: "the Environment is already Native-first"}

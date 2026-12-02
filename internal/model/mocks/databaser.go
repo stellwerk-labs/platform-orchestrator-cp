@@ -936,6 +936,21 @@ func (mr *MockDatabaserMockRecorder) InsertPendingEventMessages(ctx, optionalTx,
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertPendingEventMessages", reflect.TypeOf((*MockDatabaser)(nil).InsertPendingEventMessages), ctx, optionalTx, messages)
 }
 
+// JobRunnersRetired mocks base method.
+func (m *MockDatabaser) JobRunnersRetired(ctx context.Context, optionalTx model.Tx) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "JobRunnersRetired", ctx, optionalTx)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// JobRunnersRetired indicates an expected call of JobRunnersRetired.
+func (mr *MockDatabaserMockRecorder) JobRunnersRetired(ctx, optionalTx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "JobRunnersRetired", reflect.TypeOf((*MockDatabaser)(nil).JobRunnersRetired), ctx, optionalTx)
+}
+
 // ListAvailableResourceTypes mocks base method.
 func (m *MockDatabaser) ListAvailableResourceTypes(ctx context.Context, optionalTx model.Tx, orgId, projectId, envId, pageToken string, perPage int, filters model.ListAvailableResourceTypeParams) ([]model.AvailableResourceType, string, error) {
 	m.ctrl.T.Helper()

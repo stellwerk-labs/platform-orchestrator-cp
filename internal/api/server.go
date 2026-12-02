@@ -72,6 +72,7 @@ func (s *Server) MapRoutes(e *echo.Echo) {
 	s.registerPipelineRoutes(e)
 	e.GET("/plugins/:pluginId/maintenance", s.getPluginMaintenance, echomiddleware.ContextTimeout(30*time.Second))
 	e.GET("/platform-settings/maintenance-status", s.getInstallationMaintenanceStatus, echomiddleware.ContextTimeout(30*time.Second))
+	e.GET("/platform-settings/job-runners", s.getJobRunnerRetirement, echomiddleware.ContextTimeout(30*time.Second))
 	observationapi.RegisterHandlers(e.Group("", echomiddleware.BodyLimit("8M")), observationapi.NewStrictHandler(s, []observationapi.StrictMiddlewareFunc{
 		func(handler observationapi.StrictHandlerFunc, operationID string) observationapi.StrictHandlerFunc {
 			return observationapi.StrictHandlerFunc(hecho.OperationIdCollectorMiddleware(strictecho.StrictEchoHandlerFunc(handler), operationID))

@@ -303,9 +303,10 @@ func main() {
 	if cfg.ProviderRetirementEnabled {
 		go runEvery(bgCtx, 30*time.Second, 10*time.Second, server.Logger, "Provider deletion reconciliation", server.ReconcileProviderDeletions)
 	}
+	// Core refuses job Runners from this mirror, so it runs without the plugin host too.
+	go runEvery(bgCtx, 2*time.Second, 10*time.Second, server.Logger, "installation maintenance mirror", installationMaintenanceMirror(server.Logger, server.ReconcileInstallationMaintenance))
 	if gateway != nil {
 		go server.PluginManager.Run(bgCtx, cfg.PluginManagerRefreshInterval)
-		go runEvery(bgCtx, 2*time.Second, 10*time.Second, server.Logger, "installation maintenance", server.ReconcileInstallationMaintenance)
 		go runEvery(bgCtx, capabilityReconcileInterval, capabilityReconcileTimeout, server.Logger, "plugin capability reconciliation", server.PluginManager.ReconcileCapabilities)
 		go runEvery(bgCtx, entitlementSweepInterval, entitlementSweepTimeout, server.Logger, "entitlement boundary sweep", sweepPluginEntitlements(entitlementAdapter))
 		go runEvery(bgCtx, journalRetentionInterval, journalRetentionTimeout, server.Logger, "extension journal retention", pruneExtensionJournal(db, retention, server.Logger))

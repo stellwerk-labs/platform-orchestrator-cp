@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -184,6 +185,58 @@ func TestMaintenanceReportsRequireEveryCountField(t *testing.T) {
 	require.Error(t, readMaintenanceJSON(t.Context(), peer.Client(), peer.URL, false, &report, "revision", "enabled", "unresolved", "parked"))
 }
 
+// Core mirrors the Data Plane's job Runner retirement with the revision it
+// belongs to, which every plugin's maintenance read goes through. A Data
+// Plane that predates the setting reads as not retired. Retirement is
+// one-way, so Core learns it at a revision it already holds; any other change
+// at an unchanged revision is refused, and plugins pause.
+func TestInstallationMaintenanceMirrorsJobRunnerRetirement(t *testing.T) {
+	db := pluginTestDatabase(t)
+	var reply atomic.Pointer[string]
+	dataPlane := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(*reply.Load()))
+	}))
+	defer dataPlane.Close()
+	service, digest := userid.NewServiceUserTokenId(), strings.Repeat("a", 64)
+	tx, err := db.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(t.Context(), `INSERT INTO plugin_packages(manifest_sha256,plugin_id,version,manifest,created_by) VALUES($1,'dev.example.mirror','1.0.0','{}',$2)`, digest, uuid.New())
+	require.NoError(t, err)
+	_, err = tx.ExecContext(t.Context(), `INSERT INTO plugin_installations(installation_uuid,plugin_id,package_sha256,state,backend_url,service_user_id,admission_checker_id,created_by,updated_by) VALUES($1,'dev.example.mirror',$2,'active','https://mirror.test',$3,$4,$5,$5)`,
+		uuid.New(), digest, service, userid.NewServiceUserTokenId(), uuid.New())
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit())
+	app := echo.New()
+	app.GET("/plugins/:pluginId/maintenance", (&Server{Database: db, MaintenanceDataPlaneURL: dataPlane.URL}).getPluginMaintenance)
+	poll := func(settings string) int {
+		t.Helper()
+		body := `{` + settings + `,"executing_deployments":0,"queued_deployments":0,"runner_reservations":0,"unsettled_admissions":0,"executing_observations":0}`
+		reply.Store(&body)
+		request := httptest.NewRequest(http.MethodGet, "/plugins/dev.example.mirror/maintenance", nil)
+		request.Header.Set("From", service.String())
+		response := httptest.NewRecorder()
+		app.ServeHTTP(response, request)
+		return response.Code
+	}
+	mirrored := func() model.InstallationMaintenance {
+		t.Helper()
+		value, err := model.ReadInstallationMaintenance(t.Context(), db)
+		require.NoError(t, err)
+		return value
+	}
+
+	require.Equal(t, http.StatusOK, poll(`"revision":1,"enabled":false`))
+	require.Equal(t, model.InstallationMaintenance{Revision: 1}, mirrored())
+	require.Equal(t, http.StatusServiceUnavailable, poll(`"revision":1,"enabled":true,"job_runners_retired":true`))
+	require.Equal(t, http.StatusOK, poll(`"revision":1,"enabled":false,"job_runners_retired":true`))
+	retired := model.InstallationMaintenance{Revision: 1, JobRunnersRetired: true}
+	require.Equal(t, retired, mirrored())
+	require.Equal(t, http.StatusServiceUnavailable, poll(`"revision":1,"enabled":false,"job_runners_retired":false`))
+	require.Equal(t, retired, mirrored())
+	require.Equal(t, http.StatusOK, poll(`"revision":2,"enabled":true,"job_runners_retired":true`))
+	require.Equal(t, model.InstallationMaintenance{Revision: 2, Enabled: true, JobRunnersRetired: true}, mirrored())
+}
+
 func TestMaintenanceReadinessRefusesInventoryChangeDuringReports(t *testing.T) {
 	db := pluginTestDatabase(t)
 	policy := model.InstallationMaintenance{Revision: 2, Enabled: true}
@@ -202,7 +255,7 @@ func TestMaintenanceReadinessRefusesInventoryChangeDuringReports(t *testing.T) {
 	backend := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		firstReport()
 		<-release
-		_ = json.NewEncoder(w).Encode(pluginMaintenanceReport{InstallationID: id.String(), PackageSHA256: digest, InstallationMaintenance: policy})
+		_ = json.NewEncoder(w).Encode(pluginMaintenanceReport{InstallationID: id.String(), PackageSHA256: digest, Revision: policy.Revision, Enabled: policy.Enabled})
 	}))
 	t.Cleanup(func() {
 		unblock()

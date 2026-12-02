@@ -285,6 +285,124 @@ func TestNativeFirstAbsenceDoesNotClaimCustody(t *testing.T) {
 	require.True(t, env.NativeFirstEligible)
 }
 
+// The agent cannot continue a job Runner's state, so only the hand-over may
+// move a job Environment to it.
+func TestRefreshRunnerRefusesNativeAgentForJobEnvironment(t *testing.T) {
+	f := custodyHandoffFixture(t)
+	router := nativeFirstRouter(t, f.db, &hmessaging.RecordingPublisher{})
+	refresh := func() *httptest.ResponseRecorder {
+		return nativeFirstRequest(router, http.MethodPost, "/orgs/"+f.request.OrgID+"/projects/project/envs/development/actions/refresh_runner", nil)
+	}
+	before := f.state(t)
+	refused := refresh()
+	require.Equal(t, http.StatusConflict, refused.Code, refused.Body.String())
+	require.Contains(t, refused.Body.String(), "octl environments hand-over-runner project development --runner "+f.native.Id)
+	require.Equal(t, before, f.state(t))
+
+	other := nativeFirstExtraRunner(t, f.db, f.request.OrgID, "other_pool", false)
+	nativeFirstRules(t, f.db, f.request.OrgID, model.RunnerRule{RunnerId: other.Id})
+	moved := refresh()
+	require.Equal(t, http.StatusOK, moved.Code, moved.Body.String())
+	env := f.state(t).Environment
+	require.Equal(t, other.Id, env.RunnerId.Must())
+	require.False(t, env.NativeFirstEligible)
+}
+
+// Nothing can have run on an Environment that never had a Runner, so it
+// adopts the native agent its rules select as if it were created now.
+func TestRunnerlessEnvironmentAdoptsItsNativeAgent(t *testing.T) {
+	db, native, admission := nativeTargetAdmissionFixture(t)
+	nativeFirstRules(t, db, admission.OrgID)
+	router := nativeFirstRouter(t, db, &hmessaging.RecordingPublisher{})
+	path := "/orgs/" + admission.OrgID + "/projects/project/envs"
+	created := nativeFirstRequest(router, http.MethodPost, path, []byte(`{"id":"runnerless","env_type_id":"development"}`))
+	require.Equal(t, http.StatusCreated, created.Code, created.Body.String())
+	var env Environment
+	require.NoError(t, json.Unmarshal(created.Body.Bytes(), &env))
+	require.Nil(t, env.RunnerId)
+	type adoption struct {
+		Runner                          sql.NullString
+		NativeFirst, ProviderStateKnown bool
+	}
+	read := func() adoption {
+		var a adoption
+		require.NoError(t, db.(model.Tx).QueryRowContext(t.Context(), `SELECT runner_id,native_first_eligible,NOT provider_state_required FROM envs WHERE uuid=$1`, env.Uuid).
+			Scan(&a.Runner, &a.NativeFirst, &a.ProviderStateKnown))
+		return a
+	}
+	// An Environment from before schema 55 requires state evidence.
+	_, err := db.(model.Tx).ExecContext(t.Context(), `UPDATE envs SET provider_state_required=true WHERE uuid=$1`, env.Uuid)
+	require.NoError(t, err)
+	nativeFirstRules(t, db, admission.OrgID, model.RunnerRule{RunnerId: native.Id})
+	refresh := path + "/runnerless/actions/refresh_runner"
+
+	before := read()
+	preview := decode[RefreshRunnerActionResult](t, nativeFirstRequest(router, http.MethodPost, refresh+"?dry_run=true", nil), http.StatusOK)
+	require.Equal(t, RefreshRunnerActionResult{RunnerId: native.Id}, preview)
+	require.Equal(t, before, read(), "a dry run changes nothing")
+
+	adopted := decode[RefreshRunnerActionResult](t, nativeFirstRequest(router, http.MethodPost, refresh, nil), http.StatusOK)
+	require.Equal(t, RefreshRunnerActionResult{RunnerId: native.Id, Updated: true}, adopted)
+	require.Equal(t, adoption{Runner: sql.NullString{String: native.Id, Valid: true}, NativeFirst: true, ProviderStateKnown: true}, read())
+	admission.AdmissionID, admission.EnvironmentUUID = uuid.New(), env.Uuid
+	_, err = model.AuthorizeDeploymentAdmission(t.Context(), db, admission)
+	require.NoError(t, err, "the agent's first admission is accepted")
+}
+
+// The Data Plane records no Deployment before the Environment has a Runner.
+// Should Core hold one all the same, adopting would declare written state
+// empty, so it is refused. The dispatch of a plugin Deployment is recorded
+// before the Data Plane assigns the Runner, so an open one does not count.
+func TestRunnerlessEnvironmentAdoptsOnlyWithoutRecordedDeployments(t *testing.T) {
+	for _, trial := range []struct {
+		name   string
+		record func(t *testing.T, f custodyHandoff)
+		adopts bool
+	}{
+		{"admitted Deployment", func(t *testing.T, f custodyHandoff) { f.settleJobRunnerAdmission(t) }, false},
+		{"unsettled admission", func(t *testing.T, f custodyHandoff) {
+			written := f.admission
+			written.NativeTarget = nil
+			_, err := model.AuthorizeDeploymentAdmission(t.Context(), f.db, written)
+			require.NoError(t, err)
+		}, false},
+		{"plugin Deployment", func(t *testing.T, f custodyHandoff) { f.completePluginDispatch(t, f.recordPluginDispatch(t)) }, false},
+		{"open plugin dispatch", func(t *testing.T, f custodyHandoff) { f.recordPluginDispatch(t) }, true},
+	} {
+		t.Run(trial.name, func(t *testing.T) {
+			f := custodyHandoffFixture(t)
+			f.exec(t, `UPDATE envs SET runner_id=NULL WHERE org_id=$1 AND uuid=$2`)
+			trial.record(t, f)
+			response := nativeFirstRequest(nativeFirstRouter(t, f.db, &hmessaging.RecordingPublisher{}), http.MethodPost,
+				"/orgs/"+f.request.OrgID+"/projects/project/envs/development/actions/refresh_runner", nil)
+			env := f.state(t).Environment
+			if trial.adopts {
+				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+				require.True(t, env.NativeFirstEligible)
+				return
+			}
+			require.Equal(t, http.StatusConflict, response.Code, response.Body.String())
+			require.Contains(t, response.Body.String(), "yet Core recorded a Deployment for it")
+			require.False(t, env.RunnerId.IsSet())
+			require.False(t, env.NativeFirstEligible)
+		})
+	}
+}
+
+// Rules that tie a job Runner and a Native Runner at the top specificity are
+// ambiguous for an Environment without a Runner, as they are at creation.
+// Before adoption, its first deploy took whichever Runner sorted first.
+func TestRunnerlessEnvironmentRefusesTiedJobAndNativeRules(t *testing.T) {
+	f := custodyHandoffFixture(t)
+	f.exec(t, `UPDATE envs SET runner_id=NULL WHERE org_id=$1 AND uuid=$2`)
+	nativeFirstRules(t, f.db, f.request.OrgID, model.RunnerRule{RunnerId: f.legacy.Id}, model.RunnerRule{RunnerId: f.native.Id})
+	response := nativeFirstRequest(nativeFirstRouter(t, f.db, &hmessaging.RecordingPublisher{}), http.MethodPost,
+		"/orgs/"+f.request.OrgID+"/projects/project/envs/development/actions/refresh_runner", nil)
+	require.Equal(t, http.StatusConflict, response.Code, response.Body.String())
+	require.Contains(t, response.Body.String(), "must select one unambiguous registration")
+	require.False(t, f.state(t).Environment.RunnerId.IsSet())
+}
+
 func TestNativeFirstCreationRechecksDisabledRunnerAfterItsLock(t *testing.T) {
 	db, runner, a := nativeTargetAdmissionFixture(t)
 	nativeFirstRules(t, db, a.OrgID, model.RunnerRule{RunnerId: runner.Id})

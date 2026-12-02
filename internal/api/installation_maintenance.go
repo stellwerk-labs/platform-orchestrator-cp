@@ -26,12 +26,15 @@ type maintenanceDP struct {
 	Observations int64 `json:"executing_observations"`
 }
 
+// pluginMaintenanceReport is the plugin maintenance protocol, both the policy
+// Core serves to a plugin and the pause state the plugin reports back.
 type pluginMaintenanceReport struct {
 	InstallationID string `json:"installation_id"`
 	PackageSHA256  string `json:"package_sha256"`
-	model.InstallationMaintenance
-	Unresolved int64 `json:"unresolved"`
-	Parked     int64 `json:"parked"`
+	Revision       int64  `json:"revision"`
+	Enabled        bool   `json:"enabled"`
+	Unresolved     int64  `json:"unresolved"`
+	Parked         int64  `json:"parked"`
 }
 
 type maintenancePlugin struct {
@@ -53,7 +56,7 @@ type maintenanceStatus struct {
 }
 
 func SkipMaintenanceOpenAPIValidation(c echo.Context) bool {
-	return c.Path() == "/plugins/:pluginId/maintenance" || c.Path() == "/platform-settings/maintenance-status" || hecho.DefaultOAIValidationSkipper(c)
+	return c.Path() == "/plugins/:pluginId/maintenance" || c.Path() == "/platform-settings/maintenance-status" || c.Path() == "/platform-settings/job-runners" || hecho.DefaultOAIValidationSkipper(c)
 }
 
 // readMaintenanceJSON never follows redirects or accepts an unbounded report.
@@ -99,6 +102,7 @@ func (s *Server) maintenanceDesired(ctx context.Context) (maintenanceDP, error) 
 	if s.MaintenanceDataPlaneURL == "" {
 		return value, errors.New("maintenance source unavailable")
 	}
+	// job_runners_retired is optional: a Data Plane from before it never retired job Runners.
 	err := readMaintenanceJSON(ctx, s.MaintenanceHTTPClient, strings.TrimSuffix(s.MaintenanceDataPlaneURL, "/")+"/internal/installation-maintenance", true, &value, "revision", "enabled", "executing_deployments", "queued_deployments", "runner_reservations", "unsettled_admissions", "executing_observations")
 	if err != nil {
 		return value, err
@@ -138,7 +142,7 @@ func (s *Server) getPluginMaintenance(c echo.Context) error {
 	if err != nil {
 		return echo.NewHTTPError(503, "Maintenance state unavailable")
 	}
-	return c.JSON(200, pluginMaintenanceReport{InstallationID: id, PackageSHA256: digest, InstallationMaintenance: desired.InstallationMaintenance})
+	return c.JSON(200, pluginMaintenanceReport{InstallationID: id, PackageSHA256: digest, Revision: desired.Revision, Enabled: desired.Enabled})
 }
 
 func (s *Server) requireMaintenanceReader(c echo.Context) error {

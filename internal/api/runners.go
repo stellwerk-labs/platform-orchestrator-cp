@@ -151,6 +151,15 @@ func (s *Server) CreateRunner(ctx context.Context, request CreateRunnerRequestOb
 	if runnerType == string(RunnerTypeNativeAgent) && len(request.Body.Id) > 128 {
 		return CreateRunner400JSONResponse{Generate400Response("native Runner ID must not exceed 128 characters")}, nil
 	}
+	// Before any secret reaches Vault.
+	if runnerType != string(RunnerTypeNativeAgent) {
+		if retired, err := s.Database.JobRunnersRetired(ctx, nil); err != nil {
+			return nil, errors.Wrap(err, "failed to read job Runner retirement")
+		} else if retired {
+			return CreateRunner409JSONResponse{N409ConflictJSONResponse: Generate409FromModelErr(model.ErrConflict{Code: model.JobRunnerRetired,
+				Message: "Job Runners are retired in this installation; register a native agent (type native-agent) instead."})}, nil
+		}
+	}
 	runnerCfg, runnerConfigSecretPath, err = s.purgeConfigurationFromSecretsAndStoreSecrets(ctx, request.OrgId, request.Body.Id, runnerType, runnerCfg)
 	if err != nil {
 		return CreateRunner400JSONResponse{Generate400Response(err.Error())}, nil
@@ -371,6 +380,17 @@ func (s *Server) UpdateRunner(ctx context.Context, request UpdateRunnerRequestOb
 				fmt.Sprintf("state storage type '%s' is not compatible with runner type '%s', it must be one of %v", sst, runner.RunnerType, compatibleStateStorage)),
 			}, nil
 		}
+		// The hand-over compares the job Runner's current state configuration
+		// with the agent's, so after retirement changing it serves only to pass
+		// that check while the state stays where it is.
+		if runner.RunnerType != string(RunnerTypeNativeAgent) && !sameStateStorage(runner, sst, ssc) {
+			if retired, err := s.Database.JobRunnersRetired(ctx, tx); err != nil {
+				return nil, errors.Wrap(err, "failed to read job Runner retirement")
+			} else if retired {
+				return UpdateRunner409JSONResponse{N409ConflictJSONResponse: Generate409FromModelErr(model.ErrConflict{Code: model.JobRunnerRetired,
+					Message: "Job Runners are retired in this installation, so a job Runner's state storage configuration only decides whether its Environments can be handed over; changing it can make a native agent start from empty state. Register a native agent with the configuration the Environments' state is in instead."})}, nil
+			}
+		}
 	}
 
 	// Update Runner
@@ -386,4 +406,15 @@ func (s *Server) UpdateRunner(ctx context.Context, request UpdateRunnerRequestOb
 		logger.Info("runner updated")
 		return UpdateRunner200JSONResponse(apiRunnerFromDbRunner(*ret)), nil
 	}
+}
+
+// sameStateStorage reports whether kind and configuration are runner's state
+// storage configuration, as the hand-over compares them.
+func sameStateStorage(runner *model.Runner, kind string, configuration map[string]any) bool {
+	_, before, err := runner.StateStorageDigest()
+	if err != nil {
+		return false
+	}
+	_, after, err := (&model.Runner{StateStorageType: kind, StateStorageConfiguration: configuration}).StateStorageDigest()
+	return err == nil && after == before
 }

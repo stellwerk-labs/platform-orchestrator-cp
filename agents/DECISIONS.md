@@ -159,3 +159,85 @@ registered under it are the package's own.
 - The activation proof can be forged by a writer who controls an HTTPS
   endpoint with a publicly trusted certificate. Documented in the ADR;
   plugin-CA-only roots and an origin allowlist stay open.
+
+## 2026-12-02: Retiring job Runners in Core
+
+The owner retires every Runner type except `native-agent`, once and for good,
+through a setting in the Data Plane's deployment settings (not the chart, not
+an environment variable). Afterwards job Runners do not exist for the
+installation, the hand-over keeps working, and the next release deletes the job
+Runner code, so Core adds as little as possible. Design:
+`claude/ABLOESUNG-ENTWURF-2026-12-02.md`, section 3 "CP"; its four open
+decisions were accepted as recommended.
+
+- Core mirrors `job_runners_retired` in its maintenance mirror (schema 69),
+  learned with the revision from `/internal/installation-maintenance`. A missing
+  field reads as false, so an older Data Plane never retires anything in Core.
+  The mirror loop now runs without the plugin host. The mirror lags only on the
+  permissive side; the Data Plane is the one refusal that matters.
+- Core refuses with `job_runner_retired` at three points: registering a
+  non-native Runner (before any secret reaches Vault), `refresh_runner`
+  choosing a job Runner for an Environment without a Runner, and changing a job
+  Runner's state storage configuration. Other updates, deletes and rules stay
+  allowed. An Environment that has a Runner may still be refreshed onto another
+  job Runner: the way out of `current_runner_differs` needs it (rules back to
+  the Runner that wrote the state head, refresh, rules to the agent, hand
+  over), and the Data Plane's single Deployment insert refuses every job Runner
+  anyway. Refusing that move stranded such Environments after the switch with
+  only a database edit left (review D1). The state configuration is frozen
+  because the hand-over compares its current value; after the switch an edit
+  could only make that check pass while the agent starts from empty state
+  (review R1). Resending the unchanged configuration stays allowed.
+- The mirror is read through `Databaser.JobRunnersRetired(ctx, optionalTx)`, not
+  through `ReadInstallationMaintenance`: refresh_runner already holds a
+  transaction, and a second one from the same pool can deadlock under
+  `MaxOpenConns`; the mock-based unit tests also stub a Databaser method.
+- `refresh_runner` no longer moves an Environment that has a Runner onto a
+  native agent (it answers 409 with the hand-over command), and an Environment
+  that never had a Runner adopts the agent as if created now
+  (`native_first_eligible`, `provider_state_required=false`). Adoption is safe
+  because the Data Plane compiles a Deployment only after refresh_runner gave
+  the Environment a Runner, no writer clears `runner_id` (COALESCE, hand-over,
+  insert) and a referenced Runner cannot be deleted. As a net, adoption is
+  refused when Core holds a record that requires the state: an admission not
+  sealed absent, or a plugin dispatch settled with an effect (the two writers
+  of `provider_state_required=true`). An open dispatch does not count, because
+  Core records a plugin Deployment's dispatch before the Data Plane calls
+  refresh_runner. Both records settle under the Environment admission lock,
+  which adoption therefore takes. The review asked to block on any dispatch;
+  that would have refused the adoption a Rollouts Deployment triggers.
+- Refresh refusals keep the generic `HTTP-409` code except `job_runner_retired`:
+  the design defines no code for "hand over first", and the message names the
+  command. The preview keeps the design's grouping by organization, which the
+  Console and octl render; the review suggested flat lists.
+- The hand-over accepts `delete_failed`, so an Environment whose destroy the
+  retired job Runner cannot run is handed over and deleted again.
+- The plugin maintenance report names its own revision and enabled fields
+  instead of embedding the mirror struct, so plugins neither receive the new
+  field nor report it back as false in maintenance-status.
+- The preview `GET /platform-settings/job-runners` is a Core read next to
+  maintenance-status (`platform_settings_read`, `no-store`, one repeatable-read
+  snapshot, 1000 rows per list, `truncated`).
+- Migration 69 leaves a gap after 66 on purpose: licence trust owns 67 and 68.
+  goose accepts gaps in the embedded set, but not migrations applied out of
+  order: `migrate` runs `goose.UpContext` without `WithAllowMissing`, so a
+  database at 69 refuses a later binary with 67 and 68 ("found 2 missing
+  migrations before current version 69"). Merge licence trust first, then this
+  branch, and reset every database that applied 69 without 67 and 68 (the
+  stacks that ran this branch alone, including the Data Plane's end-to-end
+  stack). `TestPluginPipelineMigrationHistories` pins the latest version, now 69.
+- No release note: release notes are written per version at release time and
+  the hand-over added none either.
+- The mirror takes the retirement at a revision it already holds, because
+  retirement is one-way: an older Core may have mirrored the revision of the
+  switch, or schema 69 went down and up again. Any other difference at an
+  unchanged revision is still refused (review D4); before, the mirror wedged
+  and every plugin's maintenance read answered 503.
+- `AdoptNativeRunner` refuses an Environment that has a Runner by itself (a
+  guarded update and a rows-affected check), as a second line behind the
+  caller's check under the row lock.
+- The mirror loop logs when it starts failing and when it recovers, nothing in
+  between: it polls every 2 seconds, a Data Plane without the endpoint is
+  normal during an upgrade, and the code base has no rate-limited logging to
+  reuse. Only this loop changed; the other `runEvery` jobs still log every
+  failure, at intervals of 15 seconds or more.
