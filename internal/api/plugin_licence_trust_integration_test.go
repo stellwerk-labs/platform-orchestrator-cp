@@ -471,3 +471,35 @@ func TestOperatorFileSnapshotsDoNotFreezeAPartnersRevocations(t *testing.T) {
 	require.Equal(t, 1, revoked.ImportedRevocations)
 	require.Equal(t, "revoked", f.state(partner.ID))
 }
+
+// A stored package trust that no longer parses, for example after the trust
+// schema became stricter, degrades only its own plugin: a bundle import still
+// imports the other plugins' documents and reports the trust, and the
+// operator read still answers. The manifest here trusts an issuer for two
+// plugins, which registration refuses today, so it is stored directly; its
+// digest still satisfies the database check.
+func TestAPackageTrustThatNoLongerParsesDegradesOnlyItsPlugin(t *testing.T) {
+	f := newLicenceTrustFixture(t, nil)
+	key := newLicenceKey(t, "workflow-2026")
+	workflow, broken := licensedWorkflow(), licensedSecond()
+	workflowManifest := pluginManifestOf(t, workflow, trustDocument(t, entitlements.Development, workflow.ID, key))
+	workflowID := f.install(workflow, workflowManifest)
+	f.register(workflow, workflowManifest)
+	trust := trustDocument(t, entitlements.Development, broken.ID, key)
+	trust["issuers"].([]any)[0].(map[string]any)["plugin_ids"] = []string{broken.ID, workflow.ID}
+	brokenManifest := pluginManifestOf(t, broken, trust)
+	brokenID := f.install(broken, brokenManifest)
+	tx, err := f.db.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	require.NoError(t, model.AttachPluginManifest(t.Context(), tx, sha256Hex(brokenManifest), brokenManifest))
+	require.NoError(t, tx.Commit())
+
+	imported := f.importGrants(key.grant(t, workflow.ID, workflowID, f.acme, f.base))
+	require.Equal(t, 1, imported.ImportedGrants)
+	require.Len(t, imported.Diagnostics, 1)
+	require.Equal(t, pluginentitlements.DiagnosticTrustRejected, imported.Diagnostics[0].Code)
+	require.Contains(t, imported.Diagnostics[0].Detail, "the licence trust of plugin dev.example.second was not applied")
+	read := decode[PluginInstallation](t, f.api.call(pluginOperator, http.MethodGet, "/plugin-installations/"+brokenID.String(), "", nil), http.StatusOK)
+	require.Equal(t, PluginInstallationEntitlementTrustSourcePackage, read.Entitlement.TrustSource)
+	require.Len(t, decode[PluginInstallationPage](t, f.api.call(pluginOperator, http.MethodGet, "/plugin-installations", "", nil), http.StatusOK).Items, 2)
+}

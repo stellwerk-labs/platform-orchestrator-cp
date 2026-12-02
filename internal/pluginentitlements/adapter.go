@@ -98,12 +98,19 @@ func (a *Adapter) trustFor(packageTrust *entitlements.TrustStore) entitlements.T
 // ProvenTrust is the licence trust that pkg, the package of installation,
 // brings, nil without one or while the running plugin has not proved the
 // package at an activation of the installation. An unproven package could be
-// one a Plugin Manager writer registered with his own key.
+// one a Plugin Manager writer registered with his own key. A trust that no
+// longer parses verifies nothing: ProvenTrust returns it as an empty store
+// together with the error, so that it degrades only its own plugin and the
+// caller reports why.
 func ProvenTrust(installation model.PluginInstallation, pkg model.PluginPackage) (*entitlements.TrustStore, error) {
 	if !installation.PackageProven() {
 		return nil, nil
 	}
-	return plugins.LicenceTrust(pkg.PluginManifest)
+	trust, err := plugins.LicenceTrust(pkg.PluginManifest)
+	if err != nil {
+		return &entitlements.TrustStore{}, err
+	}
+	return trust, nil
 }
 
 func loadTrust(path string, mode entitlements.TrustClass) (entitlements.TrustStore, error) {
@@ -142,10 +149,11 @@ func (a *Adapter) ImportBundle(ctx context.Context, tx model.Tx, raw []byte, imp
 		result.Diagnostics = append(result.Diagnostics, Diagnostic{DiagnosticBundleRejected, "the entitlement adapter is unavailable"})
 		return result, nil
 	}
-	targets, err := a.readImportTargets(ctx, tx)
+	targets, rejected, err := a.readImportTargets(ctx, tx)
 	if err != nil {
 		return result, err
 	}
+	result.Diagnostics = append(result.Diagnostics, rejected...)
 	if len(a.trust.Issuers) == 0 && !targets.anyPackageTrust {
 		result.Diagnostics = append(result.Diagnostics, Diagnostic{DiagnosticBundleRejected, "the bundle was not imported because no issuer trust is configured"})
 		return result, nil
@@ -319,11 +327,12 @@ type importTargets struct {
 // an entitlement it adds the installation scope, which an installation-wide
 // grant fits even before any organization is enabled, and the binding of each
 // organization enablement.
-func (a *Adapter) readImportTargets(ctx context.Context, tx model.Tx) (importTargets, error) {
+func (a *Adapter) readImportTargets(ctx context.Context, tx model.Tx) (importTargets, []Diagnostic, error) {
 	installations, err := model.ListPluginInstallations(ctx, tx)
 	if err != nil {
-		return importTargets{}, err
+		return importTargets{}, nil, err
 	}
+	var diagnostics []Diagnostic
 	targets := importTargets{bindings: []entitlements.Binding{}, trust: map[string]entitlements.TrustStore{}}
 	for _, installation := range installations {
 		if installation.State == model.PluginInstallationPurged {
@@ -331,11 +340,11 @@ func (a *Adapter) readImportTargets(ctx context.Context, tx model.Tx) (importTar
 		}
 		pkg, err := model.GetPluginPackage(ctx, tx, installation.PackageSHA256)
 		if err != nil {
-			return importTargets{}, err
+			return importTargets{}, nil, err
 		}
 		packageTrust, err := ProvenTrust(installation, pkg)
 		if err != nil {
-			return importTargets{}, fmt.Errorf("parse installed package licence trust: %w", err)
+			diagnostics = append(diagnostics, Diagnostic{DiagnosticTrustRejected, fmt.Sprintf("the licence trust of plugin %s was not applied: %v", installation.PluginID, err)})
 		}
 		targets.trust[installation.PluginID] = a.trustFor(packageTrust)
 		targets.anyPackageTrust = targets.anyPackageTrust || packageTrust != nil
@@ -344,7 +353,7 @@ func (a *Adapter) readImportTargets(ctx context.Context, tx model.Tx) (importTar
 		}
 		manifest, err := plugins.DecodeManifest(pkg.Manifest)
 		if err != nil {
-			return importTargets{}, fmt.Errorf("decode installed plugin manifest: %w", err)
+			return importTargets{}, nil, fmt.Errorf("decode installed plugin manifest: %w", err)
 		}
 		if manifest.Entitlement == nil || manifest.Entitlement.Mode != plugins.EntitlementRequired {
 			continue
@@ -353,15 +362,15 @@ func (a *Adapter) readImportTargets(ctx context.Context, tx model.Tx) (importTar
 		for _, enablement := range installation.Organizations {
 			organization, err := a.db.GetOrg(ctx, tx, enablement.OrgID)
 			if err != nil {
-				return importTargets{}, fmt.Errorf("resolve enabled organization: %w", err)
+				return importTargets{}, nil, fmt.Errorf("resolve enabled organization: %w", err)
 			}
 			targets.bindings = append(targets.bindings, entitlements.Binding{PluginID: installation.PluginID, InstallationID: installation.InstallationID, OrganizationID: organization.Uuid, DeclaredFeatures: slices.Clone(manifest.Entitlement.Features)})
 			if len(targets.bindings) > maxCandidateBindings {
-				return importTargets{}, errors.New("too many installed entitlement bindings")
+				return importTargets{}, nil, errors.New("too many installed entitlement bindings")
 			}
 		}
 	}
-	return targets, nil
+	return targets, diagnostics, nil
 }
 
 // binding is the signed-grant binding of the installation the caller's

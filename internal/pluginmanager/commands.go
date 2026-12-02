@@ -237,7 +237,7 @@ func (m *Manager) describeEntitlement(ctx context.Context, tx model.Tx, result *
 	}
 	packageTrust, err := pluginentitlements.ProvenTrust(result.PluginInstallation, pkg)
 	if err != nil {
-		return err
+		m.logger.Error("Plugin licence trust was not applied; the plugin's grants show untrusted", zap.String("plugin", result.PluginID), zap.Error(err))
 	}
 	grants, err := m.entitlements.GrantStatuses(ctx, tx, result.InstallationID, result.PluginID, manifest.Entitlement.Features, packageTrust)
 	if err != nil {
