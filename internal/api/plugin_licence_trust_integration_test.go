@@ -61,9 +61,21 @@ func (k licenceKey) sign(t *testing.T, claims map[uint64]any) []byte {
 // installation, valid for an hour from base.
 func (k licenceKey) grant(t *testing.T, plugin string, installation, organization uuid.UUID, base int64) []byte {
 	t.Helper()
-	issuance := uuid.New()
+	return k.issue(t, uuid.New(), plugin, installation, organization, base)
+}
+
+// issue signs the grant with the issuance ID issuance.
+func (k licenceKey) issue(t *testing.T, issuance uuid.UUID, plugin string, installation, organization uuid.UUID, base int64) []byte {
+	t.Helper()
 	return k.sign(t, map[uint64]any{1: uint64(1), 2: "grant", 3: "development.example", 4: issuance[:], 5: uint64(1), 6: plugin, 7: installation[:], 8: organization[:],
 		9: []string{"feature-a"}, 10: map[string]uint64{}, 11: uint64(base - 10), 12: uint64(base - 5), 13: uint64(base + 3600), 14: uint64(base + 7200), 15: "development"})
+}
+
+// revoke signs the development revocation snapshot sequence of the issuer
+// development.example that revokes issuance.
+func (k licenceKey) revoke(t *testing.T, sequence uint64, base int64, issuance uuid.UUID) []byte {
+	t.Helper()
+	return k.sign(t, map[uint64]any{1: uint64(1), 2: "revocations", 3: "development.example", 4: sequence, 5: uint64(base), 6: [][]byte{issuance[:]}, 7: "development"})
 }
 
 // trustDocument trusts keys of the issuer development.example for plugin.
@@ -152,14 +164,35 @@ func (f *licenceTrustFixture) register(item plugins.Installation, packageManifes
 
 func (f *licenceTrustFixture) importGrants(grants ...[]byte) PluginEntitlementBundleImport {
 	f.t.Helper()
-	encoded := []string{}
-	for _, grant := range grants {
-		encoded = append(encoded, base64.RawURLEncoding.EncodeToString(grant))
+	return f.importBundle(map[string][][]byte{"grants": grants})
+}
+
+func (f *licenceTrustFixture) importRevocations(snapshots ...[]byte) PluginEntitlementBundleImport {
+	f.t.Helper()
+	return f.importBundle(map[string][][]byte{"revocations": snapshots})
+}
+
+// importBundle imports a bundle of the grants and revocations of documents.
+func (f *licenceTrustFixture) importBundle(documents map[string][][]byte) PluginEntitlementBundleImport {
+	f.t.Helper()
+	bundle := map[string]any{"schema_version": 1}
+	for _, kind := range []string{"grants", "revocations"} {
+		encoded := []string{}
+		for _, document := range documents[kind] {
+			encoded = append(encoded, base64.RawURLEncoding.EncodeToString(document))
+		}
+		bundle[kind] = encoded
 	}
-	bundle, err := json.Marshal(map[string]any{"schema_version": 1, "grants": encoded, "revocations": []string{}})
+	raw, err := json.Marshal(bundle)
 	require.NoError(f.t, err)
 	return decode[PluginEntitlementBundleImport](f.t, f.api.call(pluginOperator, http.MethodPost, "/plugin-entitlement-bundles", uuid.NewString(),
-		PluginEntitlementBundleImportRequest{ExpectedRevision: f.api.revision(), Reason: "Import the licence", Bundle: bundle}), http.StatusOK)
+		PluginEntitlementBundleImportRequest{ExpectedRevision: f.api.revision(), Reason: "Import the licence", Bundle: raw}), http.StatusOK)
+}
+
+// step runs one Plugin Manager command over HTTP.
+func (f *licenceTrustFixture) step(method, path string, status int, body any) PluginInstallation {
+	f.t.Helper()
+	return decode[PluginInstallation](f.t, f.api.call(pluginOperator, method, path, uuid.NewString(), body), status)
 }
 
 // state is what the plugin's licence decides for feature-a in acme.
@@ -179,6 +212,14 @@ func (f *licenceTrustFixture) licence(id uuid.UUID) (PluginInstallationEntitleme
 	require.Len(f.t, read.Organizations, 1)
 	require.NotNil(f.t, read.Organizations[0].EntitlementGrant)
 	return read.Entitlement.TrustSource, read.Organizations[0].EntitlementGrant.State
+}
+
+// licensedSecond is a second licensed plugin without service actions,
+// enabled for acme.
+func licensedSecond() plugins.Installation {
+	return plugins.Installation{ID: "dev.example.second", DisplayName: "Second", Version: "1.0.0", Backend: "https://second.example.test",
+		Organizations: map[string]plugins.AvailabilityState{"acme": plugins.StateAvailable},
+		Entitlement:   &plugins.EntitlementDeclaration{Mode: "required", Features: []string{"feature-a"}, Limits: []string{}}}
 }
 
 // A package that brings the licence trust of its plugin licenses it without
@@ -212,10 +253,7 @@ func TestPackageTrustLicensesThePluginWithoutATrustFile(t *testing.T) {
 func TestOnePluginsPackageTrustNeverLicensesAnother(t *testing.T) {
 	f := newLicenceTrustFixture(t, nil)
 	workflowKey, secondKey := newLicenceKey(t, "workflow-2026"), newLicenceKey(t, "second-2026")
-	workflow := licensedWorkflow()
-	second := plugins.Installation{ID: "dev.example.second", DisplayName: "Second", Version: "1.0.0", Backend: "https://second.example.test",
-		Organizations: map[string]plugins.AvailabilityState{"acme": plugins.StateAvailable},
-		Entitlement:   &plugins.EntitlementDeclaration{Mode: "required", Features: []string{"feature-a"}, Limits: []string{}}}
+	workflow, second := licensedWorkflow(), licensedSecond()
 	workflowManifest := packageManifestOf(t, workflow, trustDocument(t, entitlements.Development, workflow.ID, workflowKey))
 	secondManifest := packageManifestOf(t, second, trustDocument(t, entitlements.Development, second.ID, secondKey))
 	workflowID, secondID := f.install(workflow, workflowManifest), f.install(second, secondManifest)
@@ -297,4 +335,86 @@ func TestUpgradeSwitchesTheLicenceTrustAtActivation(t *testing.T) {
 	require.Equal(t, "untrusted", f.state(item.ID))
 	_, state = f.licence(id)
 	require.Equal(t, PluginEntitlementGrantStateUntrusted, state)
+}
+
+// Only a package the running plugin proved at activation brings trust. A
+// Plugin Manager writer can register a package manifest with a key of his own
+// and install it, but while it is never activated the key neither licenses
+// nor revokes, so it cannot make the plugin's genuine snapshots stale later.
+func TestAnUnprovenPackageBringsNoTrust(t *testing.T) {
+	operatorKey, forged, genuine := newLicenceKey(t, "operator-2026"), newLicenceKey(t, "forged"), newLicenceKey(t, "second-2026")
+	f := newLicenceTrustFixture(t, trustDocument(t, entitlements.Development, "dev.example.workflow", operatorKey))
+	second := licensedSecond()
+	forgery := second
+	forgery.Version = "9.9.9"
+	digest := f.register(forgery, packageManifestOf(t, forgery, trustDocument(t, entitlements.Development, second.ID, forged)))
+	installed := decode[PluginInstallation](t, f.api.call(pluginOperator, http.MethodPost, "/plugin-installations", uuid.NewString(),
+		PluginInstallationCreate{ExpectedRevision: f.api.revision(), Reason: "Install the forged package", PackageSha256: digest, BackendUrl: second.Backend}), http.StatusCreated)
+	require.Equal(t, PluginInstallationEntitlementTrustSourceOperatorFile, installed.Entitlement.TrustSource)
+	require.Zero(t, f.importGrants(forged.grant(t, second.ID, installed.InstallationId, f.acme, f.base)).ImportedGrants)
+	require.Zero(t, f.importRevocations(forged.revoke(t, 9, f.base, uuid.New())).ImportedRevocations)
+	path := "/plugin-installations/" + installed.InstallationId.String()
+	f.step(http.MethodPost, path+"/actions/uninstall", http.StatusOK, command(f.api.revision(), "Uninstall the forged package"))
+	f.step(http.MethodDelete, path, http.StatusOK, command(f.api.revision(), "Purge the forged package"))
+
+	manifest := packageManifestOf(t, second, trustDocument(t, entitlements.Development, second.ID, genuine))
+	id := f.install(second, manifest)
+	f.register(second, manifest)
+	issuance := uuid.New()
+	require.Equal(t, 1, f.importGrants(genuine.issue(t, issuance, second.ID, id, f.acme, f.base)).ImportedGrants)
+	revoked := f.importRevocations(genuine.revoke(t, 2, f.base, issuance))
+	require.Empty(t, revoked.Diagnostics)
+	require.Equal(t, 1, revoked.ImportedRevocations)
+	require.Equal(t, "revoked", f.state(second.ID))
+}
+
+// The package of a started upgrade brings no trust before its activation: a
+// snapshot signed by its key is not imported and does not make the served
+// package's later genuine snapshot stale.
+func TestAnUpgradeTargetBringsNoTrustBeforeActivation(t *testing.T) {
+	f := newLicenceTrustFixture(t, nil)
+	forged, genuine := newLicenceKey(t, "forged"), newLicenceKey(t, "workflow-2026")
+	item := licensedWorkflow()
+	manifest := packageManifestOf(t, item, trustDocument(t, entitlements.Development, item.ID, genuine))
+	id := f.install(item, manifest)
+	f.register(item, manifest)
+	issuance := uuid.New()
+	require.Equal(t, 1, f.importGrants(genuine.issue(t, issuance, item.ID, id, f.acme, f.base)).ImportedGrants)
+	successor := item
+	successor.Version = "1.1.0"
+	digest := f.register(successor, packageManifestOf(t, successor, trustDocument(t, entitlements.Development, item.ID, forged)))
+	f.step(http.MethodPost, "/plugin-installations/"+id.String()+"/upgrade", http.StatusOK,
+		PluginInstallationUpgrade{ExpectedRevision: f.api.revision(), Reason: "Upgrade the plugin", PackageSha256: digest})
+
+	require.Zero(t, f.importRevocations(forged.revoke(t, 9, f.base, uuid.New())).ImportedRevocations)
+	revoked := f.importRevocations(genuine.revoke(t, 2, f.base, issuance))
+	require.Empty(t, revoked.Diagnostics)
+	require.Equal(t, 1, revoked.ImportedRevocations)
+	require.Equal(t, "revoked", f.state(item.ID))
+}
+
+// An uninstalled installation may have been uninstalled before it was ever
+// activated, and Core does not record which, so its package's trust does not
+// count until a reinstall is activated. A snapshot imported meanwhile reaches
+// the plugin when it is imported again after the reinstall.
+func TestRevocationsWhileUninstalledNeedAnImportAfterTheReinstall(t *testing.T) {
+	f := newLicenceTrustFixture(t, nil)
+	key := newLicenceKey(t, "second-2026")
+	second := licensedSecond()
+	manifest := packageManifestOf(t, second, trustDocument(t, entitlements.Development, second.ID, key))
+	id := f.install(second, manifest)
+	f.register(second, manifest)
+	issuance := uuid.New()
+	require.Equal(t, 1, f.importGrants(key.issue(t, issuance, second.ID, id, f.acme, f.base)).ImportedGrants)
+	path := "/plugin-installations/" + id.String()
+	f.step(http.MethodPost, path+"/actions/uninstall", http.StatusOK, command(f.api.revision(), "Uninstall the plugin"))
+
+	revocation := key.revoke(t, 1, f.base, issuance)
+	require.Zero(t, f.importRevocations(revocation).ImportedRevocations)
+	f.step(http.MethodPost, path+"/actions/reinstall", http.StatusOK, command(f.api.revision(), "Reinstall the plugin"))
+	f.step(http.MethodPost, path+"/actions/activate", http.StatusOK, command(f.api.revision(), "Serve it again"))
+	f.step(http.MethodPut, path+"/organizations/acme", http.StatusOK, PluginEnablementPut{ExpectedRevision: f.api.revision(), Reason: "Enable acme again", State: PluginEnablementPutStateEnabled})
+	require.Equal(t, "valid", f.state(second.ID), "the snapshot imported while uninstalled did not reach the plugin")
+	require.Equal(t, 1, f.importRevocations(revocation).ImportedRevocations)
+	require.Equal(t, "revoked", f.state(second.ID))
 }

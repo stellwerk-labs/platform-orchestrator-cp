@@ -235,7 +235,7 @@ func (m *Manager) describeEntitlement(ctx context.Context, tx model.Tx, result *
 	if manifest.Entitlement == nil || manifest.Entitlement.Mode != plugins.EntitlementRequired {
 		return nil
 	}
-	packageTrust, err := plugins.LicenceTrust(pkg.PluginManifest)
+	packageTrust, err := pluginentitlements.ProvenTrust(result.PluginInstallation, pkg)
 	if err != nil {
 		return err
 	}

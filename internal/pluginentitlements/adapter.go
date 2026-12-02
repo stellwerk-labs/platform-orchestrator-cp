@@ -95,6 +95,17 @@ func (a *Adapter) trustFor(packageTrust *entitlements.TrustStore) entitlements.T
 	return a.trust
 }
 
+// ProvenTrust is the licence trust that pkg, the package of installation,
+// brings, nil without one or while the running plugin has not proved the
+// package at an activation of the installation. An unproven package could be
+// one a Plugin Manager writer registered with his own key.
+func ProvenTrust(installation model.PluginInstallation, pkg model.PluginPackage) (*entitlements.TrustStore, error) {
+	if !installation.PackageProven() {
+		return nil, nil
+	}
+	return plugins.LicenceTrust(pkg.PluginManifest)
+}
+
 func loadTrust(path string, mode entitlements.TrustClass) (entitlements.TrustStore, error) {
 	raw, err := readRegularFile(path, entitlements.MaxTrustJSONBytes)
 	if err != nil {
@@ -307,10 +318,12 @@ type installedTrust struct {
 
 // installedTrust returns the trust of every plugin with an installation that
 // is not purged, an uninstalled one included so that a reinstall keeps the
-// revocations imported meanwhile. For every installation Core can serve whose
-// package requires an entitlement it adds the installation scope, which an
-// installation-wide grant fits even before any organization is enabled, and
-// the binding of each organization enablement.
+// revocations imported meanwhile. A package's own trust counts only once the
+// running plugin proved the package; until then the plugin's trust is the
+// operator file. For every installation Core can serve whose package requires
+// an entitlement it adds the installation scope, which an installation-wide
+// grant fits even before any organization is enabled, and the binding of each
+// organization enablement.
 func (a *Adapter) installedTrust(ctx context.Context, tx model.Tx) (installedTrust, error) {
 	installations, err := model.ListPluginInstallations(ctx, tx)
 	if err != nil {
@@ -325,7 +338,7 @@ func (a *Adapter) installedTrust(ctx context.Context, tx model.Tx) (installedTru
 		if err != nil {
 			return installedTrust{}, err
 		}
-		packageTrust, err := plugins.LicenceTrust(pkg.PluginManifest)
+		packageTrust, err := ProvenTrust(installation, pkg)
 		if err != nil {
 			return installedTrust{}, fmt.Errorf("parse installed package licence trust: %w", err)
 		}

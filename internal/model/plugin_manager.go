@@ -99,6 +99,16 @@ type PluginInstallation struct {
 	Observation *PluginStatusObservation `json:"observation,omitempty"`
 }
 
+// PackageProven reports whether the running plugin proved PackageSHA256 at
+// an activation of this installation. Only an activation makes an
+// installation active and switches its package, and only an active one is
+// disabled, so an active or disabled installation serves a proven package.
+// An installed one may never have been activated, and an uninstalled one
+// keeps its package whether it was ever activated or not.
+func (i PluginInstallation) PackageProven() bool {
+	return i.State == PluginInstallationActive || i.State == PluginInstallationDisabled
+}
+
 // PluginStatusObservation is what Core last read from the status endpoint of
 // an installation's running plugin: the report, or why none could be read.
 type PluginStatusObservation struct {
