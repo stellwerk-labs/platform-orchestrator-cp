@@ -36,25 +36,15 @@ func GetEnvironmentForRunnerAssignment(ctx context.Context, db Databaser, tx Tx,
 	return current, nil
 }
 
-// AdoptNativeRunner makes an Environment that never had a Runner Native-first
-// on the native agent runner, as if it were created now. The Data Plane
-// compiles a Deployment only after the Environment has a Runner, and no
-// writer ever removes one, so without a Runner nothing can have run there:
-// the provider state is known empty.
+// AdoptNativeRunner makes the locked Environment, which never had a Runner,
+// Native-first on the native agent runner, as if it were created now. The
+// Data Plane compiles a Deployment only after the Environment has a Runner,
+// and no writer ever removes one, so without a Runner nothing can have run
+// there: the provider state is known empty.
 func AdoptNativeRunner(ctx context.Context, tx Tx, env *Environment, runner string) error {
-	result, err := tx.ExecContext(ctx, `UPDATE envs SET runner_id=$3,native_first_eligible=true,provider_state_required=false,updated_at=$4
- WHERE org_id=$1 AND uuid=$2 AND runner_id IS NULL AND NOT native_first_eligible`, env.OrgId, env.Uuid, runner, time.Now().UTC())
-	if err != nil {
-		return err
-	}
-	adopted, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if adopted != 1 {
-		return NewErrConflict("the Environment got a Runner before it could adopt its native agent")
-	}
-	return nil
+	_, err := tx.ExecContext(ctx, `UPDATE envs SET runner_id=$3,native_first_eligible=true,provider_state_required=false,updated_at=$4 WHERE org_id=$1 AND uuid=$2`,
+		env.OrgId, env.Uuid, runner, time.Now().UTC())
+	return err
 }
 
 func CheckNativeFirstRunnerAssignment(ctx context.Context, tx Tx, env *Environment, runner *Runner) error {
