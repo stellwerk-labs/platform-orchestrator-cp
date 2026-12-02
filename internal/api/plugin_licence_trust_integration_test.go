@@ -61,13 +61,13 @@ func (k licenceKey) sign(t *testing.T, claims map[uint64]any) []byte {
 // installation, valid for an hour from base.
 func (k licenceKey) grant(t *testing.T, plugin string, installation, organization uuid.UUID, base int64) []byte {
 	t.Helper()
-	return k.issue(t, uuid.New(), plugin, installation, organization, base)
+	return k.issue(t, uuid.New(), 1, plugin, installation, organization, base)
 }
 
-// issue signs the grant with the issuance ID issuance.
-func (k licenceKey) issue(t *testing.T, issuance uuid.UUID, plugin string, installation, organization uuid.UUID, base int64) []byte {
+// issue signs the grant with the issuance ID issuance at sequence.
+func (k licenceKey) issue(t *testing.T, issuance uuid.UUID, sequence uint64, plugin string, installation, organization uuid.UUID, base int64) []byte {
 	t.Helper()
-	return k.sign(t, map[uint64]any{1: uint64(1), 2: "grant", 3: "development.example", 4: issuance[:], 5: uint64(1), 6: plugin, 7: installation[:], 8: organization[:],
+	return k.sign(t, map[uint64]any{1: uint64(1), 2: "grant", 3: "development.example", 4: issuance[:], 5: sequence, 6: plugin, 7: installation[:], 8: organization[:],
 		9: []string{"feature-a"}, 10: map[string]uint64{}, 11: uint64(base - 10), 12: uint64(base - 5), 13: uint64(base + 3600), 14: uint64(base + 7200), 15: "development"})
 }
 
@@ -361,7 +361,7 @@ func TestAnUnprovenPackageBringsNoTrust(t *testing.T) {
 	id := f.install(second, manifest)
 	f.register(second, manifest)
 	issuance := uuid.New()
-	require.Equal(t, 1, f.importGrants(genuine.issue(t, issuance, second.ID, id, f.acme, f.base)).ImportedGrants)
+	require.Equal(t, 1, f.importGrants(genuine.issue(t, issuance, 1, second.ID, id, f.acme, f.base)).ImportedGrants)
 	revoked := f.importRevocations(genuine.revoke(t, 2, f.base, issuance))
 	require.Empty(t, revoked.Diagnostics)
 	require.Equal(t, 1, revoked.ImportedRevocations)
@@ -379,7 +379,7 @@ func TestAnUpgradeTargetBringsNoTrustBeforeActivation(t *testing.T) {
 	id := f.install(item, manifest)
 	f.register(item, manifest)
 	issuance := uuid.New()
-	require.Equal(t, 1, f.importGrants(genuine.issue(t, issuance, item.ID, id, f.acme, f.base)).ImportedGrants)
+	require.Equal(t, 1, f.importGrants(genuine.issue(t, issuance, 1, item.ID, id, f.acme, f.base)).ImportedGrants)
 	successor := item
 	successor.Version = "1.1.0"
 	digest := f.register(successor, packageManifestOf(t, successor, trustDocument(t, entitlements.Development, item.ID, forged)))
@@ -405,7 +405,7 @@ func TestRevocationsWhileUninstalledNeedAnImportAfterTheReinstall(t *testing.T) 
 	id := f.install(second, manifest)
 	f.register(second, manifest)
 	issuance := uuid.New()
-	require.Equal(t, 1, f.importGrants(key.issue(t, issuance, second.ID, id, f.acme, f.base)).ImportedGrants)
+	require.Equal(t, 1, f.importGrants(key.issue(t, issuance, 1, second.ID, id, f.acme, f.base)).ImportedGrants)
 	path := "/plugin-installations/" + id.String()
 	f.step(http.MethodPost, path+"/actions/uninstall", http.StatusOK, command(f.api.revision(), "Uninstall the plugin"))
 
@@ -417,4 +417,29 @@ func TestRevocationsWhileUninstalledNeedAnImportAfterTheReinstall(t *testing.T) 
 	require.Equal(t, "valid", f.state(second.ID), "the snapshot imported while uninstalled did not reach the plugin")
 	require.Equal(t, 1, f.importRevocations(revocation).ImportedRevocations)
 	require.Equal(t, "revoked", f.state(second.ID))
+}
+
+// Plugins may share an issuer ID, and grants are stored per issuer and
+// issuance ID. Issuance IDs are random, so another plugin's issuer cannot
+// take one in advance; one copied from a grant already imported is refused
+// as that document alone, and the grant it copies keeps applying.
+func TestAGrantReusingAnotherPluginsIssuanceIDIsSkipped(t *testing.T) {
+	f := newLicenceTrustFixture(t, nil)
+	workflowKey, secondKey := newLicenceKey(t, "workflow-2026"), newLicenceKey(t, "second-2026")
+	workflow, second := licensedWorkflow(), licensedSecond()
+	workflowManifest := packageManifestOf(t, workflow, trustDocument(t, entitlements.Development, workflow.ID, workflowKey))
+	secondManifest := packageManifestOf(t, second, trustDocument(t, entitlements.Development, second.ID, secondKey))
+	workflowID, secondID := f.install(workflow, workflowManifest), f.install(second, secondManifest)
+	f.register(workflow, workflowManifest)
+	f.register(second, secondManifest)
+	issuance := uuid.New()
+	require.Equal(t, 1, f.importGrants(workflowKey.issue(t, issuance, 1, workflow.ID, workflowID, f.acme, f.base)).ImportedGrants)
+
+	imported := f.importGrants(secondKey.issue(t, issuance, 1, second.ID, secondID, f.acme, f.base), workflowKey.issue(t, uuid.New(), 2, workflow.ID, workflowID, f.acme, f.base))
+	require.Equal(t, 1, imported.ImportedGrants, "the workflow plugin's renewal in the same bundle is imported")
+	require.Len(t, imported.Diagnostics, 1)
+	require.Equal(t, pluginentitlements.DiagnosticGrantRejected, imported.Diagnostics[0].Code)
+	require.Contains(t, imported.Diagnostics[0].Detail, "already holds the issuance ID")
+	require.Equal(t, "valid", f.state(workflow.ID))
+	require.Equal(t, "not_entitled", f.state(second.ID))
 }

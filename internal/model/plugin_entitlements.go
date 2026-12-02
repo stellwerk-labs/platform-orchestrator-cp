@@ -201,6 +201,11 @@ func ImportPluginEntitlementGrant(ctx context.Context, db Databaser, optionalTx 
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_entitlement_grants(issuer,issuance_id,grant_sequence,installation_uuid,plugin_id,organization_uuid,cose,digest,key_id,features,limits,issued_at,not_before,expires_at,grace_until,trust_class,importer,source_digest)
 		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`, grant.Issuer, grant.IssuanceID, grant.Sequence, grant.InstallationID, grant.PluginID, scope, grant.Envelope, grant.Digest[:], grant.KeyID, pq.Array(grant.Features), string(encodedLimits), time.Unix(grant.IssuedAt, 0).UTC(), time.Unix(grant.NotBefore, 0).UTC(), time.Unix(grant.ExpiresAt, 0).UTC(), time.Unix(grant.GraceUntil, 0).UTC(), grant.TrustClass, importer, sourceDigest[:]); err != nil {
+			// Plugins may share an issuer ID with different keys, and an
+			// issuance ID shows in the operator read once imported.
+			if isUniqueViolation(err, "plugin_entitlement_grants_pkey") {
+				return false, NewErrConflict("another grant of this issuer already holds the issuance ID")
+			}
 			return false, err
 		}
 		if newBinding {
