@@ -93,12 +93,22 @@ Once the mirror says retired, Core refuses with `409` and code
 `job_runner_retired`:
 
 - registering a Runner of any type but `native-agent`;
-- `refresh_runner` when the rules select a job Runner, which is also what the
-  Data Plane meets when an Environment without a Runner deploys.
+- `refresh_runner` when the rules select a job Runner for an Environment
+  without a Runner, which is what the Data Plane meets when such an
+  Environment deploys. It would no longer adopt its Native Runner.
 
-Updating and deleting Runners and Runner rules stay allowed; deleting the job
-Runners is the last step. The hand-over keeps working after the switch, also
-for an Environment whose deletion failed.
+An Environment that has a Runner may still be refreshed onto another job
+Runner, since the Data Plane refuses every Deployment on one. Updating and
+deleting Runners and Runner rules stay allowed; deleting the job Runners is the
+last step. The hand-over keeps working after the switch, also for an
+Environment whose deletion failed.
+
+When the Data Plane refuses a hand-over with `current_runner_differs`, another
+Runner than the current one wrote the Environment's state head, for example
+after a refresh moved it from one job Runner to another or onto the agent
+without a hand-over. Point the Runner rules at the Runner of the Deployment the
+blocker names, refresh the Runner, point the rules at the Native Runner again
+and hand over. This works after the switch as well.
 
 `GET /platform-settings/job-runners` previews what the retirement leaves. It
 requires `platform_settings_read` and lists, for each organization, its job

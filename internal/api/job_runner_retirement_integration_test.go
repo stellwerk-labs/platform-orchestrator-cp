@@ -53,6 +53,33 @@ func TestRetiredJobRunnersCannotBeRegisteredOrAssigned(t *testing.T) {
 	require.False(t, env.RunnerId.IsSet())
 }
 
+// The Data Plane refuses to hand over an Environment whose state head another
+// Runner wrote (current_runner_differs), as after an earlier refresh moved a
+// deployed job Environment onto the agent without a hand-over. The way out,
+// back to the writing job Runner and then the hand-over, stays open after the
+// switch.
+func TestRetiredJobRunnersLetAnEnvironmentReturnToItsStateWriter(t *testing.T) {
+	f := custodyHandoffFixture(t)
+	f.settleJobRunnerAdmission(t)
+	f.assign(t, f.native, false)
+	require.NoError(t, model.ApplyInstallationMaintenance(t.Context(), f.db, model.InstallationMaintenance{Revision: 1, JobRunnersRetired: true}))
+	router := nativeFirstRouter(t, f.db, &hmessaging.RecordingPublisher{})
+	refresh := func() *httptest.ResponseRecorder {
+		return nativeFirstRequest(router, http.MethodPost, "/orgs/"+f.request.OrgID+"/projects/project/envs/development/actions/refresh_runner", nil)
+	}
+	stranded := refresh()
+	require.Equal(t, http.StatusConflict, stranded.Code, stranded.Body.String())
+	require.Contains(t, stranded.Body.String(), "is assigned native agent '"+f.native.Id+"' without being Native-first")
+
+	nativeFirstRules(t, f.db, f.request.OrgID, model.RunnerRule{RunnerId: f.legacy.Id})
+	moved := refresh()
+	require.Equal(t, http.StatusOK, moved.Code, moved.Body.String())
+	require.Equal(t, f.legacy.Id, f.state(t).Environment.RunnerId.Must())
+	nativeFirstRules(t, f.db, f.request.OrgID, model.RunnerRule{RunnerId: f.native.Id})
+	_, err := f.handOver(t.Context(), f.request)
+	require.NoError(t, err)
+}
+
 func TestJobRunnerRetirementPreview(t *testing.T) {
 	f := custodyHandoffFixture(t)
 	nativeFirstCreatedEnvironment(t, f.db, f.native, "native-first")

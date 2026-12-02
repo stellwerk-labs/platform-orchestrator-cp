@@ -703,17 +703,27 @@ func (s *Server) environmentRunner(ctx context.Context, tx model.Tx, env *model.
 		}
 		return selected.Id, false, nil
 	case selected == nil:
-		// No native agent is among the top rules, so the first selects a job Runner.
+		// No native agent is among the top rules, so the first selects a job
+		// Runner. Once they are retired, an Environment without a Runner must
+		// not get one, or it could no longer adopt its agent. One that has a
+		// Runner may still move: a hand-over can require it, and the Data Plane
+		// refuses every Deployment on a job Runner.
 		job := runners[0].Rule.RunnerId
-		retired, err := s.Database.JobRunnersRetired(ctx, tx)
-		if err != nil {
-			return "", false, err
-		}
-		if retired {
-			return "", false, model.ErrConflict{Code: model.JobRunnerRetired, Message: fmt.Sprintf(
-				"The Runner rules for this Environment select job Runner '%s', and job Runners are retired in this installation; point the rules at a native agent.", job)}
+		if !env.RunnerId.IsSet() {
+			retired, err := s.Database.JobRunnersRetired(ctx, tx)
+			if err != nil {
+				return "", false, err
+			}
+			if retired {
+				return "", false, model.ErrConflict{Code: model.JobRunnerRetired, Message: fmt.Sprintf(
+					"The Runner rules for this Environment select job Runner '%s', and job Runners are retired in this installation; point the rules at a native agent.", job)}
+			}
 		}
 		return job, false, nil
+	case env.RunnerId.IsSet() && env.RunnerId.Must() == selected.Id:
+		// An earlier refresh assigned the agent without a hand-over.
+		return "", false, model.NewErrConflict(fmt.Sprintf("Environment '%s' is assigned native agent '%s' without being Native-first and must be handed over to it: octl environments hand-over-runner %s %s --runner %s --reason <text>. If the hand-over answers current_runner_differs, point the Runner rules at the Runner that wrote the Environment's state, refresh the Runner, point the rules back at '%s' and hand over.",
+			env.Id, selected.Id, env.ProjectId, env.Id, selected.Id, selected.Id))
 	case env.RunnerId.IsSet():
 		// Assigned the agent, the Environment could neither deploy nor be
 		// handed over: the agent cannot continue another Runner's state.
