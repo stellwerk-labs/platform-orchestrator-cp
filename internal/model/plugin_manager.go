@@ -400,6 +400,14 @@ func InsertPluginPackage(ctx context.Context, tx Tx, item PluginPackage) error {
 	return err
 }
 
+// PluginManifestRegistered reports whether a package of the plugin is
+// registered with its plugin manifest.
+func PluginManifestRegistered(ctx context.Context, tx Tx, pluginID string) (bool, error) {
+	var registered bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM plugin_packages WHERE plugin_id=$1 AND plugin_manifest IS NOT NULL)`, pluginID).Scan(&registered)
+	return registered, err
+}
+
 // AttachPluginManifest stores the plugin manifest of a package registered
 // without it. The database refuses bytes whose SHA-256 is not the package
 // digest.

@@ -358,8 +358,8 @@ func TestAnUnprovenPackageBringsNoTrust(t *testing.T) {
 	f.step(http.MethodDelete, path, http.StatusOK, command(f.api.revision(), "Purge the forged package"))
 
 	manifest := pluginManifestOf(t, second, trustDocument(t, entitlements.Development, second.ID, genuine))
-	id := f.install(second, manifest)
 	f.register(second, manifest)
+	id := f.install(second, manifest)
 	issuance := uuid.New()
 	require.Equal(t, 1, f.importGrants(genuine.issue(t, issuance, 1, second.ID, id, f.acme, f.base)).ImportedGrants)
 	revoked := f.importRevocations(genuine.revoke(t, 2, f.base, issuance))

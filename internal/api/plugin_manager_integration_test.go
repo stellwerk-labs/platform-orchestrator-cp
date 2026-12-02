@@ -316,19 +316,19 @@ func TestPackagePushStoresThePluginManifest(t *testing.T) {
 			ExpectedRevision: api.revision(), Reason: "Register the package", ManifestSha256: sha256Hex(bytes), PluginManifest: pluginManifest,
 			Manifest: json.RawMessage(`{"id":"dev.example.other","display_name":"Other","version":"` + version + `"}`)}), status)
 	}
-	first := []byte(`{"schemaVersion":1,"pluginId":"dev.example.other","pluginVersion":"1.0.0"}`)
-	created := push(http.StatusCreated, "1.0.0", &first)
-	require.Equal(t, first, *created.PluginManifest)
-	again := push(http.StatusCreated, "1.0.0", &first)
-	require.Equal(t, *created.Revision, *again.Revision, "the same package and plugin manifest change nothing")
-	require.Equal(t, first, *again.PluginManifest)
-
-	unattached := push(http.StatusCreated, "1.1.0", nil)
+	unattached := push(http.StatusCreated, "1.0.0", nil)
 	require.Nil(t, unattached.PluginManifest)
 	second := []byte(`{"schemaVersion":1,"pluginId":"dev.example.other","pluginVersion":"1.1.0"}`)
-	attached := push(http.StatusCreated, "1.1.0", &second)
-	require.Equal(t, *unattached.Revision+1, *attached.Revision)
-	require.Equal(t, second, *attached.PluginManifest)
+	created := push(http.StatusCreated, "1.1.0", &second)
+	require.Equal(t, second, *created.PluginManifest)
+	again := push(http.StatusCreated, "1.1.0", &second)
+	require.Equal(t, *created.Revision, *again.Revision, "the same package and plugin manifest change nothing")
+	require.Equal(t, second, *again.PluginManifest)
+
+	first := []byte(`{"schemaVersion":1,"pluginId":"dev.example.other","pluginVersion":"1.0.0"}`)
+	attached := push(http.StatusCreated, "1.0.0", &first)
+	require.Equal(t, *again.Revision+1, *attached.Revision)
+	require.Equal(t, first, *attached.PluginManifest)
 	require.Equal(t, "plugin_package.push", api.lastAudit().Action)
 	page := decode[PluginPackagePage](t, api.call(pluginOperator, http.MethodGet, "/plugin-packages", "", nil), http.StatusOK)
 	require.Len(t, page.Items, 2)
@@ -338,6 +338,34 @@ func TestPackagePushStoresThePluginManifest(t *testing.T) {
 	requireErrorCode(t, api.call(pluginOperator, http.MethodPost, "/plugin-packages", uuid.NewString(), PluginPackagePush{
 		ExpectedRevision: api.revision(), Reason: "Register the package", ManifestSha256: sha256Hex(first), PluginManifest: &foreign,
 		Manifest: json.RawMessage(`{"id":"dev.example.other","display_name":"Other","version":"1.2.0"}`)}), http.StatusBadRequest, "plugin_package_manifest_invalid")
+}
+
+// Once a package of a plugin is registered with its plugin manifest, the
+// plugin's licence trust may come from it, so a later package without one is
+// refused: it would bring the operator file back. A first package without
+// one stays allowed, and so do attaching it to that digest and pushing that
+// digest again without it.
+func TestPackagesOfAPluginWithAPluginManifestNeedOne(t *testing.T) {
+	db, _ := pluginDeploymentBoundaryDatabase(t)
+	iam := operatorIAM(t)
+	api := newOperatorAPI(t, pluginManagerServer(t, db, iam), iam)
+	push := func(version string, withManifest bool) *httptest.ResponseRecorder {
+		t.Helper()
+		pluginManifest := []byte(`{"schemaVersion":1,"pluginId":"dev.example.other","pluginVersion":"` + version + `"}`)
+		body := PluginPackagePush{ExpectedRevision: api.revision(), Reason: "Register the package", ManifestSha256: sha256Hex(pluginManifest),
+			Manifest: json.RawMessage(`{"id":"dev.example.other","display_name":"Other","version":"` + version + `"}`)}
+		if withManifest {
+			body.PluginManifest = &pluginManifest
+		}
+		return api.call(pluginOperator, http.MethodPost, "/plugin-packages", uuid.NewString(), body)
+	}
+	require.Equal(t, http.StatusCreated, push("1.0.0", false).Code, "a first package without a plugin manifest")
+	require.Equal(t, http.StatusCreated, push("1.1.0", true).Code)
+	refused := push("1.2.0", false)
+	requireErrorCode(t, refused, http.StatusConflict, "plugin_package_manifest_required")
+	require.Contains(t, refused.Body.String(), "octl")
+	require.Equal(t, http.StatusCreated, push("1.0.0", true).Code, "attaching the plugin manifest to a registered digest")
+	require.Equal(t, http.StatusCreated, push("1.1.0", false).Code, "the same digest again without it changes nothing")
 }
 
 func TestOnlyPlatformOperatorsReachThePluginManager(t *testing.T) {

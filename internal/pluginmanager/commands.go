@@ -296,10 +296,13 @@ func checkOrganizationLimit(ctx context.Context, tx model.Tx, installation model
 		"The installation-wide licence allows %d enabled organizations; %d are enabled and the change would enable %d more. Import a grant with a higher limit or disable an organization first.", limit, enabled, added)}
 }
 
-// PushPackage registers an immutable package, optionally with its package
+// PushPackage registers an immutable package, optionally with its plugin
 // manifest (pluginManifest, nil without it), the exact bytes whose SHA-256 is
 // digest. Pushing the same digest and manifest again changes nothing, except
 // that it attaches the plugin manifest to a package registered without it.
+// Once a package of the plugin has its plugin manifest, a new package needs
+// one too: without it the plugin's next version would fall back to the
+// operator's trust file, which may still trust a key the publisher dropped.
 func (m *Manager) PushPackage(ctx context.Context, command Command, digest string, raw json.RawMessage, pluginManifest []byte) (Package, error) {
 	manifest, err := plugins.DecodeManifest(raw)
 	if err != nil {
@@ -346,6 +349,16 @@ func (m *Manager) PushPackage(ctx context.Context, command Command, digest strin
 			}
 			if _, missing := model.IsErrNotFound(err); !missing {
 				return nil, err
+			}
+			if pluginManifest == nil {
+				required, err := model.PluginManifestRegistered(ctx, tx, manifest.ID)
+				if err != nil {
+					return nil, err
+				}
+				if required {
+					return nil, model.ErrConflict{Code: "plugin_package_manifest_required", Message: fmt.Sprintf(
+						"Packages of plugin %s are registered with their plugin manifest, so this package needs its plugin manifest too. Register it with plugin_manifest, which octl sends from the version that reads the chart's plugin manifest.", manifest.ID)}
+				}
 			}
 			pkg := model.PluginPackage{ManifestSHA256: digest, PluginID: manifest.ID, Version: manifest.Version, Manifest: canonical, PluginManifest: pluginManifest, CreatedBy: command.Actor}
 			if err := model.InsertPluginPackage(ctx, tx, pkg); err != nil {
