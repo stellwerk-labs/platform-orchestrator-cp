@@ -12,7 +12,7 @@ ALTER TABLE plugin_packages ADD COLUMN plugin_manifest BYTEA
 -- +goose StatementBegin
 DO $$ BEGIN
     IF EXISTS (SELECT 1 FROM plugin_packages WHERE plugin_manifest IS NOT NULL) THEN
-        RAISE EXCEPTION 'cannot discard registered package manifests';
+        RAISE EXCEPTION 'cannot discard registered plugin manifests';
     END IF;
 END $$;
 -- +goose StatementEnd

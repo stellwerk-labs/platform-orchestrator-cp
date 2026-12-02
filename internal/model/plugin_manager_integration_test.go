@@ -177,7 +177,7 @@ func TestPluginPackageKeepsOnlyItsOwnPluginManifest(t *testing.T) {
 	}
 	require.ErrorContains(t, insert([]byte(`{"schemaVersion":1,"pluginId":"dev.example.workflow","pluginVersion":"2.0.0"}`)), "plugin_packages_plugin_manifest_check")
 	require.NoError(t, insert(own))
-	require.ErrorContains(t, exerciseSQLMigrationDown(t, db, 68, false), "cannot discard registered package manifests")
+	require.ErrorContains(t, exerciseSQLMigrationDown(t, db, 68, false), "cannot discard registered plugin manifests")
 }
 
 func TestRequirePluginEnablementFollowsTheDatabase(t *testing.T) {

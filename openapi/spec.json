@@ -35,7 +35,7 @@
       "post": {
         "operationId": "pushPluginPackage",
         "summary": "Register an immutable plugin package.",
-        "description": "Requires plugin_manager_write. Core validates the registration manifest; the digest names the package manifest that the plugin runtime verifies. With plugin_manifest, Core also checks those exact bytes against the digest and the registration manifest and refuses them with 400 plugin_package_manifest_invalid. Pushing the same digest with the same manifest again changes nothing, except that it attaches a plugin_manifest to a package registered without one. Every write is idempotent by key, requires the expected Plugin Manager revision and a reason, and writes one audit event in the same transaction.",
+        "description": "Requires plugin_manager_write. Core validates the registration manifest; the digest names the plugin manifest (plugin-manifest.json) that the plugin runtime verifies. With plugin_manifest, Core also checks those exact bytes against the digest and the registration manifest and refuses them with 400 plugin_package_manifest_invalid. Pushing the same digest with the same manifest again changes nothing, except that it attaches a plugin_manifest to a package registered without one. Every write is idempotent by key, requires the expected Plugin Manager revision and a reason, and writes one audit event in the same transaction.",
         "tags": [
           "Plugin Manager"
         ],
@@ -7965,12 +7965,12 @@
           "manifest_sha256": {
             "type": "string",
             "pattern": "^[0-9a-f]{64}$",
-            "description": "SHA-256 of the package manifest the plugin runtime verifies."
+            "description": "SHA-256 of the plugin manifest (plugin-manifest.json) the plugin runtime verifies."
           },
           "plugin_manifest": {
             "type": "string",
             "format": "byte",
-            "description": "Optional. The exact bytes of that package manifest (plugin-manifest.json), base64-encoded. Core refuses them when their SHA-256 is not manifest_sha256 or they exceed 256 KiB; when schemaVersion is not 1 or pluginId and pluginVersion are not the id and version of manifest; when the entitlement mode, features or limits differ from those of manifest; and when entitlement.trust, the licence trust the package brings for its plugin, is given without mode required, is not a valid trust document of its stated trust_class, or has an issuer whose plugin_ids is not exactly [pluginId]."
+            "description": "Optional. The exact bytes of that plugin manifest, base64-encoded. Core refuses them when their SHA-256 is not manifest_sha256 or they exceed 256 KiB; when schemaVersion is not 1 or pluginId and pluginVersion are not the id and version of manifest; when the entitlement mode, features or limits differ from those of manifest; and when entitlement.trust, the licence trust the package brings for its plugin, is given without mode required, is not a valid trust document of its stated trust_class, or has an issuer whose plugin_ids is not exactly [pluginId]."
           },
           "manifest": {
             "type": "object",
@@ -8011,7 +8011,7 @@
           "plugin_manifest": {
             "type": "string",
             "format": "byte",
-            "description": "The exact bytes of the package manifest registered with the package, base64-encoded. Absent for a package registered without it."
+            "description": "The exact bytes of the plugin manifest registered with the package, base64-encoded. Absent for a package registered without it."
           },
           "created_at": {
             "type": "string",

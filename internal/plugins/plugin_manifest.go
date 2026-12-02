@@ -44,24 +44,24 @@ type pluginManifestEntitlement struct {
 // manifest alone, which nothing signs.
 func ValidatePluginManifest(raw []byte, digest string, registration Manifest) error {
 	if len(raw) > MaxPluginManifestBytes {
-		return fmt.Errorf("the package manifest exceeds %d bytes", MaxPluginManifestBytes)
+		return fmt.Errorf("the plugin manifest exceeds %d bytes", MaxPluginManifestBytes)
 	}
 	if sum := sha256.Sum256(raw); hex.EncodeToString(sum[:]) != digest {
-		return fmt.Errorf("the SHA-256 of the package manifest is not the manifest digest")
+		return fmt.Errorf("the SHA-256 of the plugin manifest is not the manifest digest")
 	}
 	manifest, err := decodePluginManifest(raw)
 	if err != nil {
 		return err
 	}
 	if manifest.SchemaVersion != 1 {
-		return fmt.Errorf("the package manifest has schema version %d, not 1", manifest.SchemaVersion)
+		return fmt.Errorf("the plugin manifest has schema version %d, not 1", manifest.SchemaVersion)
 	}
 	if manifest.PluginID != registration.ID || manifest.PluginVersion != registration.Version {
-		return fmt.Errorf("the package manifest is plugin %s version %s, the registration manifest plugin %s version %s",
+		return fmt.Errorf("the plugin manifest is plugin %s version %s, the registration manifest plugin %s version %s",
 			manifest.PluginID, manifest.PluginVersion, registration.ID, registration.Version)
 	}
 	if !sameEntitlement(manifest.Entitlement, registration.Entitlement) {
-		return fmt.Errorf("the package manifest declares another entitlement mode, features or limits than the registration manifest")
+		return fmt.Errorf("the plugin manifest declares another entitlement mode, features or limits than the registration manifest")
 	}
 	_, err = manifest.licenceTrust()
 	return err
@@ -83,7 +83,7 @@ func LicenceTrust(raw []byte) (*entitlements.TrustStore, error) {
 func decodePluginManifest(raw []byte) (pluginManifest, error) {
 	var manifest pluginManifest
 	if err := json.Unmarshal(raw, &manifest); err != nil {
-		return pluginManifest{}, fmt.Errorf("decode package manifest: %w", err)
+		return pluginManifest{}, fmt.Errorf("decode plugin manifest: %w", err)
 	}
 	return manifest, nil
 }

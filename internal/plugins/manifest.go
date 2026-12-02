@@ -95,15 +95,15 @@ const environmentScope = "environment"
 func DecodeManifest(raw []byte) (Manifest, error) {
 	var manifest Manifest
 	if len(raw) > MaxManifestBytes {
-		return manifest, fmt.Errorf("plugin manifest exceeds %d bytes", MaxManifestBytes)
+		return manifest, fmt.Errorf("registration manifest exceeds %d bytes", MaxManifestBytes)
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&manifest); err != nil {
-		return Manifest{}, fmt.Errorf("decode plugin manifest: %w", err)
+		return Manifest{}, fmt.Errorf("decode registration manifest: %w", err)
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF {
-		return Manifest{}, fmt.Errorf("plugin manifest must contain one JSON document")
+		return Manifest{}, fmt.Errorf("registration manifest must contain one JSON document")
 	}
 	return manifest, nil
 }

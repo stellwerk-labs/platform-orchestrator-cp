@@ -66,23 +66,23 @@ func TestPluginManifestRefusals(t *testing.T) {
 		"another digest": {
 			change:  func(map[string]any) {},
 			digest:  func(raw []byte) string { return sha256Hex(append(slices.Clone(raw), '\n')) },
-			refusal: "is not the manifest digest",
+			refusal: "the SHA-256 of the plugin manifest is not the manifest digest",
 		},
 		"larger than the runtime accepts": {
 			change:  func(manifest map[string]any) { manifest["padding"] = strings.Repeat("x", MaxPluginManifestBytes) },
-			refusal: "exceeds 262144 bytes",
+			refusal: "the plugin manifest exceeds 262144 bytes",
 		},
 		"another schema version": {
 			change:  func(manifest map[string]any) { manifest["schemaVersion"] = 2 },
-			refusal: "schema version 2",
+			refusal: "the plugin manifest has schema version 2",
 		},
 		"another plugin": {
 			change:  func(manifest map[string]any) { manifest["pluginId"] = "dev.example.drift" },
-			refusal: "is plugin dev.example.drift version 1.2.0",
+			refusal: "the plugin manifest is plugin dev.example.drift version 1.2.0",
 		},
 		"another version": {
 			change:  func(manifest map[string]any) { manifest["pluginVersion"] = "1.3.0" },
-			refusal: "is plugin dev.example.rollouts version 1.3.0",
+			refusal: "the plugin manifest is plugin dev.example.rollouts version 1.3.0",
 		},
 		"a registration without the licence requirement": {
 			change:       func(map[string]any) {},

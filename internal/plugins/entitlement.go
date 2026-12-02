@@ -156,7 +156,7 @@ func validateEntitlementBinding(item Installation) error {
 	}
 	digest, err := hex.DecodeString(item.ManifestSHA256)
 	if err != nil || len(digest) != 32 || strings.ToLower(item.ManifestSHA256) != item.ManifestSHA256 {
-		return fmt.Errorf("entitlement requires the verified package manifest SHA-256")
+		return fmt.Errorf("entitlement requires the verified plugin manifest SHA-256")
 	}
 	return nil
 }
