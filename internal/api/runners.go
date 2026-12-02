@@ -151,6 +151,15 @@ func (s *Server) CreateRunner(ctx context.Context, request CreateRunnerRequestOb
 	if runnerType == string(RunnerTypeNativeAgent) && len(request.Body.Id) > 128 {
 		return CreateRunner400JSONResponse{Generate400Response("native Runner ID must not exceed 128 characters")}, nil
 	}
+	// Before any secret reaches Vault.
+	if runnerType != string(RunnerTypeNativeAgent) {
+		if retired, err := s.Database.JobRunnersRetired(ctx, nil); err != nil {
+			return nil, errors.Wrap(err, "failed to read job Runner retirement")
+		} else if retired {
+			return CreateRunner409JSONResponse{N409ConflictJSONResponse: Generate409FromModelErr(model.ErrConflict{Code: model.JobRunnerRetired,
+				Message: "Job Runners are retired in this installation; register a native agent (type native-agent) instead."})}, nil
+		}
+	}
 	runnerCfg, runnerConfigSecretPath, err = s.purgeConfigurationFromSecretsAndStoreSecrets(ctx, request.OrgId, request.Body.Id, runnerType, runnerCfg)
 	if err != nil {
 		return CreateRunner400JSONResponse{Generate400Response(err.Error())}, nil

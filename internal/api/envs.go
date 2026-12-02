@@ -697,7 +697,17 @@ func (s *Server) environmentRunner(ctx context.Context, tx model.Tx, env *model.
 	if !env.NativeFirstEligible {
 		switch {
 		case selected == nil:
-			return runners[0].Rule.RunnerId, false, nil
+			// No native agent is among the top rules, so the first selects a job Runner.
+			job := runners[0].Rule.RunnerId
+			retired, err := s.Database.JobRunnersRetired(ctx, tx)
+			if err != nil {
+				return "", false, err
+			}
+			if retired {
+				return "", false, model.ErrConflict{Code: model.JobRunnerRetired, Message: fmt.Sprintf(
+					"The Runner rules for this Environment select job Runner '%s', and job Runners are retired in this installation; point the rules at a native agent.", job)}
+			}
+			return job, false, nil
 		case env.RunnerId.IsSet():
 			// Assigned the agent, the Environment could neither deploy nor be
 			// handed over: the agent cannot continue another Runner's state.

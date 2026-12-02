@@ -27,6 +27,16 @@ func ReadInstallationMaintenance(ctx context.Context, db Databaser) (Installatio
 	return value, err
 }
 
+// JobRunnerRetired refuses registering or assigning a job Runner, any Runner
+// but a native agent, once the installation retired them.
+const JobRunnerRetired = "job_runner_retired"
+
+func (d *databaser) JobRunnersRetired(ctx context.Context, optionalTx Tx) (bool, error) {
+	var retired bool
+	err := d.txOrDb(optionalTx).QueryRowContext(ctx, `SELECT job_runners_retired FROM installation_maintenance WHERE singleton`).Scan(&retired)
+	return retired, err
+}
+
 // Apply takes the exclusive policy lock. Plugin effect transactions hold its
 // shared counterpart until commit, so acknowledgement fences delayed senders.
 func ApplyInstallationMaintenance(ctx context.Context, db Databaser, desired InstallationMaintenance) error {

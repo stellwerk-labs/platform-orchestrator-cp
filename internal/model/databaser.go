@@ -213,6 +213,8 @@ type Databaser interface {
 	CreateRunner(ctx context.Context, tx Tx, request *Runner) (*Runner, error)
 	DeleteRunner(ctx context.Context, optionalTx Tx, orgId, id string) error
 	UpdateRunner(ctx context.Context, optionalTx Tx, orgId, id string, request *RunnerPatch) (*Runner, error)
+	// JobRunnersRetired reads the mirror of the Data Plane's job Runner retirement.
+	JobRunnersRetired(ctx context.Context, optionalTx Tx) (bool, error)
 
 	ListRunnerRules(ctx context.Context, optionalTx Tx, orgId string, pageToken string, perPage int, params ListRunnerRulesParams) (items []RunnerRule, nextPageToken string, err error)
 	CreateRunnerRule(ctx context.Context, tx Tx, orgId string, request *RunnerRule) (*RunnerRule, error)
