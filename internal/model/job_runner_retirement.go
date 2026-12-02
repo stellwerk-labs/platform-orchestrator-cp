@@ -7,6 +7,16 @@ import (
 	"strings"
 )
 
+// JobRunnerRetired is the code of a refusal to register or assign a job
+// Runner, any Runner but a native agent, once job Runners are retired.
+const JobRunnerRetired = "job_runner_retired"
+
+func (d *databaser) JobRunnersRetired(ctx context.Context, optionalTx Tx) (bool, error) {
+	var retired bool
+	err := d.txOrDb(optionalTx).QueryRowContext(ctx, `SELECT job_runners_retired FROM installation_maintenance WHERE singleton`).Scan(&retired)
+	return retired, err
+}
+
 // jobRunnerRetirementLimit bounds each list of the preview.
 const jobRunnerRetirementLimit = 1000
 
@@ -54,7 +64,7 @@ func ReadJobRunnerRetirement(ctx context.Context, db Databaser) (*JobRunnerRetir
 		}
 		return organizations[id]
 	}
-	err = scanBounded(ctx, tx, out, `SELECT org_id,id,type,(SELECT count(*) FROM envs e WHERE e.org_id=r.org_id AND e.runner_id=r.id)
+	runnersTruncated, err := scanBounded(ctx, tx, `SELECT org_id,id,type,(SELECT count(*) FROM envs e WHERE e.org_id=r.org_id AND e.runner_id=r.id)
  FROM runners r WHERE type<>'native-agent' ORDER BY org_id,id LIMIT $1`, func(rows *sql.Rows) error {
 		var org string
 		var runner RetiringJobRunner
@@ -68,7 +78,7 @@ func ReadJobRunnerRetirement(ctx context.Context, db Databaser) (*JobRunnerRetir
 	if err != nil {
 		return nil, err
 	}
-	err = scanBounded(ctx, tx, out, `SELECT org_id,project_id,id,runner_id FROM envs WHERE NOT native_first_eligible ORDER BY org_id,project_id,id LIMIT $1`, func(rows *sql.Rows) error {
+	environmentsTruncated, err := scanBounded(ctx, tx, `SELECT org_id,project_id,id,runner_id FROM envs WHERE NOT native_first_eligible ORDER BY org_id,project_id,id LIMIT $1`, func(rows *sql.Rows) error {
 		var org string
 		var env RetiringEnvironment
 		if err := rows.Scan(&org, &env.ProjectID, &env.EnvID, &env.RunnerID); err != nil {
@@ -81,6 +91,7 @@ func ReadJobRunnerRetirement(ctx context.Context, db Databaser) (*JobRunnerRetir
 	if err != nil {
 		return nil, err
 	}
+	out.Truncated = runnersTruncated || environmentsTruncated
 	for _, o := range organizations {
 		out.Organizations = append(out.Organizations, *o)
 	}
@@ -88,22 +99,21 @@ func ReadJobRunnerRetirement(ctx context.Context, db Databaser) (*JobRunnerRetir
 	return out, nil
 }
 
-// scanBounded scans at most jobRunnerRetirementLimit rows of query and marks
-// out truncated when there are more.
-func scanBounded(ctx context.Context, tx Tx, out *JobRunnerRetirement, query string, scan func(*sql.Rows) error) error {
+// scanBounded scans at most jobRunnerRetirementLimit rows of query and
+// reports whether there were more.
+func scanBounded(ctx context.Context, tx Tx, query string, scan func(*sql.Rows) error) (bool, error) {
 	rows, err := tx.QueryContext(ctx, query, jobRunnerRetirementLimit+1)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = rows.Close() }()
 	for n := 0; rows.Next(); n++ {
 		if n == jobRunnerRetirementLimit {
-			out.Truncated = true
-			break
+			return true, nil
 		}
 		if err := scan(rows); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return rows.Err()
+	return false, rows.Err()
 }
