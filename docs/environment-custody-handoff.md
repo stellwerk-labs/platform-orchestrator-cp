@@ -86,7 +86,8 @@ An installation operator retires job Runners, every Runner type except
 refuses every new Deployment on a job Runner from then on. Core mirrors the
 setting with the maintenance revision from `/internal/installation-maintenance`
 every 2 seconds, with or without the plugin host, and a Data Plane that does
-not send the field reads as not retired. The mirror can lag only on the
+not send the field reads as not retired. The retirement is one-way, so Core
+also takes it at a revision it already holds. The mirror can lag only on the
 permissive side; the Data Plane stays the authority.
 
 Once the mirror says retired, Core refuses with `409` and code
@@ -95,10 +96,14 @@ Once the mirror says retired, Core refuses with `409` and code
 - registering a Runner of any type but `native-agent`;
 - `refresh_runner` when the rules select a job Runner for an Environment
   without a Runner, which is what the Data Plane meets when such an
-  Environment deploys. It would no longer adopt its Native Runner.
+  Environment deploys; it would no longer adopt its Native Runner;
+- changing a job Runner's state storage configuration: the hand-over compares
+  its current value with the Native Runner's, so after the switch an edit could
+  only make that check pass while the agent starts from empty state. Register
+  a Native Runner with the configuration the state is in instead.
 
 An Environment that has a Runner may still be refreshed onto another job
-Runner, since the Data Plane refuses every Deployment on one. Updating and
+Runner, since the Data Plane refuses every Deployment on one. Other updates,
 deleting Runners and Runner rules stay allowed; deleting the job Runners is the
 last step. The hand-over keeps working after the switch, also for an
 Environment whose deletion failed.

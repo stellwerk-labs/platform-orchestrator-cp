@@ -130,3 +130,15 @@ dispatches before it.
   `integration-tests`. Check the containers' `com.docker.compose.project.working_dir`
   label before `make clean`, whose `--remove-orphans` would also remove a
   foreign stack.
+
+## 2026-12-02: Job Runner retirement review fixes
+
+- A refusal that keeps a state reachable (adoption) must not also block the
+  repair of another state (moving an Environment back to the Runner that wrote
+  its state head). Check every refusal against the ways out of the states it
+  touches, not only against the state it protects.
+- A mirror of a one-way setting must accept the setting at a revision it
+  already holds; strict equality at an unchanged revision wedges it after a
+  schema round trip or a mixed-version upgrade.
+- `opt.Opt.Must` panics when unset; guard switch cases that compare it with
+  `IsSet()` first.

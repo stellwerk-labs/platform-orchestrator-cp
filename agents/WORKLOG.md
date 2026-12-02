@@ -252,3 +252,26 @@ DECISIONS.md and LEARNINGS.md of the same date.
   disposable PostgreSQL and Vault, and `make test-integration-postgres`.
 - Not built here: the Data Plane setting, refusal and e2e test, the CLI, the
   Console and the chart routes.
+
+## 2026-12-02: Job Runner retirement review fixes (Control Plane)
+
+Review: `claude/ABLOESUNG-REVIEW-2026-12-02.md`. See DECISIONS.md and
+LEARNINGS.md of the same date.
+
+- D1: `refresh_runner` refuses a job Runner after the switch only for an
+  Environment without a Runner, so `current_runner_differs` keeps its way out;
+  an Environment on the agent without a hand-over gets a refusal that names
+  the hand-over and that way out. The guide documents the remedy.
+- D4: the mirror takes the one-way retirement at an unchanged revision, so
+  plugins' maintenance reads no longer answer 503 after a schema round trip or
+  a mixed-version upgrade.
+- R1: a retired job Runner's state storage configuration cannot change.
+- `AdoptNativeRunner` refuses an Environment that has a Runner by itself.
+- Tests for the ambiguous job and Native rules of a Runner-less Environment
+  and for adoption with an unsettled admission; upgrade notes in the guide.
+- D2: merge licence trust (migrations 67, 68) before this branch; reset every
+  database that applied 69 without them. No code change.
+- Not in scope here: D3 and D5 (Data Plane), R2, R4 to R7.
+- Each new test failed once against a compiling mutation of its line.
+- Validated: `make generate` without drift, `make test-unit`, golangci-lint
+  v2.14.0, `go vet`, and `make test-integration-postgres`.
