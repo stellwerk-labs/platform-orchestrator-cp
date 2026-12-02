@@ -142,11 +142,11 @@ func (a *Adapter) ImportBundle(ctx context.Context, tx model.Tx, raw []byte, imp
 		result.Diagnostics = append(result.Diagnostics, Diagnostic{DiagnosticBundleRejected, "the entitlement adapter is unavailable"})
 		return result, nil
 	}
-	installed, err := a.installedTrust(ctx, tx)
+	targets, err := a.readImportTargets(ctx, tx)
 	if err != nil {
 		return result, err
 	}
-	if len(a.trust.Issuers) == 0 && !installed.brought {
+	if len(a.trust.Issuers) == 0 && !targets.anyPackageTrust {
 		result.Diagnostics = append(result.Diagnostics, Diagnostic{DiagnosticBundleRejected, "the bundle was not imported because no issuer trust is configured"})
 		return result, nil
 	}
@@ -155,7 +155,7 @@ func (a *Adapter) ImportBundle(ctx context.Context, tx model.Tx, raw []byte, imp
 		result.Diagnostics = append(result.Diagnostics, Diagnostic{DiagnosticBundleRejected, err.Error()})
 		return result, nil
 	}
-	grants, snapshots, rejected := verifyBundle(bundle, a.mode, installed, a.now().UTC())
+	grants, snapshots, rejected := verifyBundle(bundle, a.mode, targets, a.now().UTC())
 	result.Diagnostics = append(result.Diagnostics, rejected...)
 	if len(grants)+len(snapshots) > 0 {
 		if err := model.LockPluginEntitlementImportTx(ctx, tx); err != nil {
@@ -240,24 +240,24 @@ type indexedRevocations struct {
 // for those whose trust it verifies against, so one plugin's issuer never
 // changes another plugin's revocation state. The grant reason stays
 // deliberately coarse: it says neither which binding nor which check failed.
-func verifyBundle(bundle Bundle, mode entitlements.TrustClass, installed installedTrust, now time.Time) ([]indexedGrant, []indexedRevocations, []Diagnostic) {
+func verifyBundle(bundle Bundle, mode entitlements.TrustClass, targets importTargets, now time.Time) ([]indexedGrant, []indexedRevocations, []Diagnostic) {
 	var diagnostics []Diagnostic
 	grants := make([]indexedGrant, 0, len(bundle.Grants))
 	for i, encoded := range bundle.Grants {
-		verified, matched := matchGrant(encoded, mode, installed, now)
+		verified, matched := matchGrant(encoded, mode, targets, now)
 		if !matched {
 			diagnostics = append(diagnostics, Diagnostic{DiagnosticGrantRejected, fmt.Sprintf("grant %d is invalid or has no exact installed binding", i)})
 			continue
 		}
 		grants = append(grants, indexedGrant{verified, i})
 	}
-	pluginIDs := slices.Sorted(maps.Keys(installed.trust))
+	pluginIDs := slices.Sorted(maps.Keys(targets.trust))
 	snapshots := make([]indexedRevocations, 0, len(bundle.Revocations))
 	for i, encoded := range bundle.Revocations {
 		accepted := indexedRevocations{index: i}
 		refusal := errors.New("no plugin is installed")
 		for j, plugin := range pluginIDs {
-			snapshot, err := entitlements.VerifyRevocations(encoded, installed.trust[plugin], mode, now)
+			snapshot, err := entitlements.VerifyRevocations(encoded, targets.trust[plugin], mode, now)
 			if err != nil {
 				if j == 0 {
 					refusal = err
@@ -297,26 +297,27 @@ func verifyBundle(bundle Bundle, mode entitlements.TrustClass, installed install
 	return grants, snapshots, diagnostics
 }
 
-func matchGrant(encoded []byte, mode entitlements.TrustClass, installed installedTrust, now time.Time) (entitlements.Grant, bool) {
-	for _, binding := range installed.bindings {
-		if verified, err := entitlements.VerifyGrant(encoded, installed.trust[binding.PluginID], mode, binding, now); err == nil {
+func matchGrant(encoded []byte, mode entitlements.TrustClass, targets importTargets, now time.Time) (entitlements.Grant, bool) {
+	for _, binding := range targets.bindings {
+		if verified, err := entitlements.VerifyGrant(encoded, targets.trust[binding.PluginID], mode, binding, now); err == nil {
 			return verified, true
 		}
 	}
 	return entitlements.Grant{}, false
 }
 
-// installedTrust is what a bundle is verified against: the candidate
-// bindings of the installations and the trust the licences of each plugin
-// with an installation that is not purged are verified against, keyed by
-// plugin ID. brought tells whether any of them is the trust of its package.
-type installedTrust struct {
-	bindings []entitlements.Binding
-	trust    map[string]entitlements.TrustStore
-	brought  bool
+// importTargets is what a bundle can be imported for: the candidate
+// bindings a grant can match, and the trust the licences of each plugin with
+// an installation that is not purged are verified against, keyed by plugin
+// ID. anyPackageTrust tells whether any of those is the trust a proven
+// package brings rather than the operator file.
+type importTargets struct {
+	bindings        []entitlements.Binding
+	trust           map[string]entitlements.TrustStore
+	anyPackageTrust bool
 }
 
-// installedTrust returns the trust of every plugin with an installation that
+// readImportTargets returns the trust of every plugin with an installation that
 // is not purged, an uninstalled one included so that a reinstall keeps the
 // revocations imported meanwhile. A package's own trust counts only once the
 // running plugin proved the package; until then the plugin's trust is the
@@ -324,49 +325,49 @@ type installedTrust struct {
 // an entitlement it adds the installation scope, which an installation-wide
 // grant fits even before any organization is enabled, and the binding of each
 // organization enablement.
-func (a *Adapter) installedTrust(ctx context.Context, tx model.Tx) (installedTrust, error) {
+func (a *Adapter) readImportTargets(ctx context.Context, tx model.Tx) (importTargets, error) {
 	installations, err := model.ListPluginInstallations(ctx, tx)
 	if err != nil {
-		return installedTrust{}, err
+		return importTargets{}, err
 	}
-	installed := installedTrust{bindings: []entitlements.Binding{}, trust: map[string]entitlements.TrustStore{}}
+	targets := importTargets{bindings: []entitlements.Binding{}, trust: map[string]entitlements.TrustStore{}}
 	for _, installation := range installations {
 		if installation.State == model.PluginInstallationPurged {
 			continue
 		}
 		pkg, err := model.GetPluginPackage(ctx, tx, installation.PackageSHA256)
 		if err != nil {
-			return installedTrust{}, err
+			return importTargets{}, err
 		}
 		packageTrust, err := ProvenTrust(installation, pkg)
 		if err != nil {
-			return installedTrust{}, fmt.Errorf("parse installed package licence trust: %w", err)
+			return importTargets{}, fmt.Errorf("parse installed package licence trust: %w", err)
 		}
-		installed.trust[installation.PluginID] = a.trustFor(packageTrust)
-		installed.brought = installed.brought || packageTrust != nil
+		targets.trust[installation.PluginID] = a.trustFor(packageTrust)
+		targets.anyPackageTrust = targets.anyPackageTrust || packageTrust != nil
 		if installation.State == model.PluginInstallationUninstalled {
 			continue
 		}
 		manifest, err := plugins.DecodeManifest(pkg.Manifest)
 		if err != nil {
-			return installedTrust{}, fmt.Errorf("decode installed plugin manifest: %w", err)
+			return importTargets{}, fmt.Errorf("decode installed plugin manifest: %w", err)
 		}
 		if manifest.Entitlement == nil || manifest.Entitlement.Mode != plugins.EntitlementRequired {
 			continue
 		}
-		installed.bindings = append(installed.bindings, entitlements.Binding{PluginID: installation.PluginID, InstallationID: installation.InstallationID, DeclaredFeatures: slices.Clone(manifest.Entitlement.Features)})
+		targets.bindings = append(targets.bindings, entitlements.Binding{PluginID: installation.PluginID, InstallationID: installation.InstallationID, DeclaredFeatures: slices.Clone(manifest.Entitlement.Features)})
 		for _, enablement := range installation.Organizations {
 			organization, err := a.db.GetOrg(ctx, tx, enablement.OrgID)
 			if err != nil {
-				return installedTrust{}, fmt.Errorf("resolve enabled organization: %w", err)
+				return importTargets{}, fmt.Errorf("resolve enabled organization: %w", err)
 			}
-			installed.bindings = append(installed.bindings, entitlements.Binding{PluginID: installation.PluginID, InstallationID: installation.InstallationID, OrganizationID: organization.Uuid, DeclaredFeatures: slices.Clone(manifest.Entitlement.Features)})
-			if len(installed.bindings) > maxCandidateBindings {
-				return installedTrust{}, errors.New("too many installed entitlement bindings")
+			targets.bindings = append(targets.bindings, entitlements.Binding{PluginID: installation.PluginID, InstallationID: installation.InstallationID, OrganizationID: organization.Uuid, DeclaredFeatures: slices.Clone(manifest.Entitlement.Features)})
+			if len(targets.bindings) > maxCandidateBindings {
+				return importTargets{}, errors.New("too many installed entitlement bindings")
 			}
 		}
 	}
-	return installed, nil
+	return targets, nil
 }
 
 // binding is the signed-grant binding of the installation the caller's

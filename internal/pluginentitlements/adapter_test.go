@@ -92,13 +92,13 @@ func TestRevocationSnapshotAppliesOnlyToPluginsWhoseTrustVerifiesIt(t *testing.T
 			Keys: []entitlements.Key{{ID: kid, PublicKey: public, Purposes: []entitlements.Purpose{entitlements.RevocationPurpose}}},
 		}}}
 	}
-	installed := installedTrust{trust: map[string]entitlements.TrustStore{
+	targets := importTargets{trust: map[string]entitlements.TrustStore{
 		testPlugin:            trust(testPlugin, ours.kid, ourKey),
 		"dev.example.drift":   trust("dev.example.drift", ours.kid, ourKey),
 		"dev.example.partner": trust("dev.example.partner", partner.kid, partnerKey),
 	}}
 	bundle := Bundle{Revocations: [][]byte{partner.revoke(t, 9, uuid.New()), ours.revoke(t, 2, uuid.New())}}
-	_, snapshots, diagnostics := verifyBundle(bundle, entitlements.Production, installed, time.Unix(testNow, 0).UTC())
+	_, snapshots, diagnostics := verifyBundle(bundle, entitlements.Production, targets, time.Unix(testNow, 0).UTC())
 	require.Empty(t, diagnostics)
 	require.Len(t, snapshots, 2)
 	applies := map[int64][]string{snapshots[0].Sequence: snapshots[0].plugins, snapshots[1].Sequence: snapshots[1].plugins}
@@ -134,7 +134,7 @@ func TestVerifyBundleSkipsOnlyRejectedDocuments(t *testing.T) {
 		},
 		Revocations: [][]byte{{0xd2, 0x80}},
 	}
-	grants, snapshots, diagnostics := verifyBundle(bundle, entitlements.Production, installedTrust{bindings: []entitlements.Binding{installed}, trust: map[string]entitlements.TrustStore{testPlugin: trust}}, now)
+	grants, snapshots, diagnostics := verifyBundle(bundle, entitlements.Production, importTargets{bindings: []entitlements.Binding{installed}, trust: map[string]entitlements.TrustStore{testPlugin: trust}}, now)
 
 	require.Len(t, grants, 1)
 	require.Equal(t, 0, grants[0].index)
@@ -157,7 +157,7 @@ func TestVerifyBundleWithoutInstalledBindingRejectsEveryGrant(t *testing.T) {
 		Keys: []entitlements.Key{{ID: pinned.kid, PublicKey: public, Purposes: []entitlements.Purpose{entitlements.GrantPurpose}}},
 	}}}
 	removed := entitlements.Binding{PluginID: testPlugin, InstallationID: uuid.New(), OrganizationID: uuid.New(), DeclaredFeatures: []string{"feature-a"}}
-	grants, _, diagnostics := verifyBundle(Bundle{Grants: [][]byte{pinned.sign(t, removed, entitlements.Production)}}, entitlements.Production, installedTrust{trust: map[string]entitlements.TrustStore{testPlugin: trust}}, now)
+	grants, _, diagnostics := verifyBundle(Bundle{Grants: [][]byte{pinned.sign(t, removed, entitlements.Production)}}, entitlements.Production, importTargets{trust: map[string]entitlements.TrustStore{testPlugin: trust}}, now)
 	require.Empty(t, grants)
 	require.Equal(t, []Diagnostic{{DiagnosticGrantRejected, "grant 0 is invalid or has no exact installed binding"}}, diagnostics)
 }
