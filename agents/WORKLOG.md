@@ -232,6 +232,9 @@ See DECISIONS.md and LEARNINGS.md.
 - Licences verify against the served package's trust when it brings one,
   otherwise the file; the installation read shows `entitlement.trust_source`.
 - `docs/plugin-entitlements.md`, both plugin ADRs.
+- After review: a package's trust counts only while its installation is
+  active or disabled, and a grant reusing an issuance ID its issuer already
+  used is skipped with a diagnostic instead of failing the import.
 - Validated against a disposable PostgreSQL (and Vault for the Runner test):
   model, api (in two halves), pluginmanager and plugin-entitlement-dev
   integration packages, all unit tests, lint, vet, `make generate` without

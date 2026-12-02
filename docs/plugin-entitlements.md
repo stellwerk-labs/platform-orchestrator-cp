@@ -33,7 +33,9 @@ Core verifies a plugin's licences against exactly one trust document:
 
 - The trust its package brings. A package that requires a licence may embed
   the trust of its own plugin in its package manifest (`plugin-manifest.json`)
-  as `entitlement.trust`, a document in the format of the trust file.
+  as `entitlement.trust`, a JSON object in the format of the trust file.
+  `"trust": null` is refused, not read as absent: a package without trust
+  omits the field.
 - Otherwise the trust file.
 
 The two are never combined: a package's trust replaces the file for its
@@ -56,18 +58,33 @@ package's plugin. Pushing a registered digest again with its package manifest
 attaches it to a package registered without one; without it a package keeps
 the trust file.
 
-Core uses the trust of the package it serves. An upgrade switches the trust
-together with the package, when the activation reads the successor's digest
-from the running plugin; until then the predecessor's trust decides. A
-successor that drops a key turns that key's grants `untrusted` at the switch,
-so a package keeps a retiring key, with `valid_until` set, until its grants
-are renewed. The installation read shows `entitlement.trust_source`:
-`package` or `operator_file`.
+A package's trust counts only once the running plugin proved the package at
+an activation of the installation, which holds while the installation is
+active or disabled. Until then anyone with `plugin_manager_write` could have
+registered the package manifest with a key of his own, so an installation
+that is installed, new or reinstalled, or uninstalled uses the trust file;
+Core does not record whether an uninstalled installation was ever activated.
+This costs two things:
+
+- A grant that only the package trusts is imported once the installation is
+  activated. Without a trust file, a bundle imported before is refused.
+- A revocation snapshot imported while the installation is uninstalled does
+  not reach it. Import the latest snapshot again once the reinstall is
+  activated; snapshots are complete, so that restores every revocation.
+
+An upgrade switches the trust together with the package, when the activation
+reads the successor's digest from the running plugin; the target of an
+upgrade never brings trust before. A successor that drops a key turns that
+key's grants `untrusted` at the switch, so a package keeps a retiring key,
+with `valid_until` set, until its grants are renewed. The installation read
+shows the trust that counts in `entitlement.trust_source`: `package` or
+`operator_file`.
 
 Revocation state belongs to a plugin. A revocation snapshot is verified
-against the trust of every plugin with an installation that is not purged,
-an uninstalled one included so that a reinstall stays revoked, and imported
-for each plugin whose trust it verifies against. Its sequence and
+against the trust of every plugin with an installation that is not purged
+and imported for each plugin whose trust it verifies against; an
+uninstalled installation counts with the trust file, so a reinstall of a
+plugin that uses the file stays revoked. Its sequence and
 completeness are checked against that plugin's earlier snapshots only, so
 plugins that use the same issuer ID with other keys never revoke each
 other's grants or make each other's snapshots stale. Snapshots imported
@@ -165,7 +182,8 @@ of entitlement material, and an import never fails because of one document:
   brings trust, or is malformed;
 - a grant is a development grant in production mode, belongs to another or a
   removed installation or to another organization, is signed by an unpinned
-  key, is tampered with, or conflicts with an already imported grant;
+  key, is tampered with, conflicts with an already imported grant, or reuses
+  an issuance ID another grant of its issuer holds;
 - a revocation snapshot fails verification or import.
 
 Every signed document stands on its own signature: a rejected one is skipped

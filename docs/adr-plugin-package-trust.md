@@ -65,12 +65,14 @@ Reasons:
 A package may bring the licence trust of its own plugin in its plugin
 manifest (`entitlement.trust`). Core reads it from the plugin manifest the
 operator registers and binds those bytes to the package through their
-SHA-256, the digest the running plugin proves at activation. Core still holds
-no publisher trust and verifies no package signature: the trust is the signed
-package's own because the runtime verified the package with that digest, or
-because the cluster operator built the image, the same actor who can replace
-the operator's trust file. A Plugin Manager writer cannot change the bytes
-behind a digest the plugin proves.
+SHA-256, the digest the running plugin proves at activation, and uses the
+trust only after that proof, while the installation is active or disabled.
+Core still holds no publisher trust and verifies no package signature: the
+trust is the signed package's own because the runtime verified the package
+with that digest, or because the cluster operator built the image, the same
+actor who can replace the operator's trust file. A Plugin Manager writer can
+register a package manifest of his own, but no running plugin proves its
+digest.
 
 Core refuses trust whose issuers name another plugin or several, keeps
 revocation state per plugin and uses the trust of the served package only, so

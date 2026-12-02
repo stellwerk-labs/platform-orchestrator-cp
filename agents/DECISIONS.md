@@ -128,12 +128,16 @@ registered under it are the package's own.
   and both migrations refuse a downgrade that would discard their data; a
   revocation import's audit names its plugin. `GrantStatuses` takes the parsed
   package trust in the behaviour commit instead of the package in the refactor.
-- Open, for the owner: revocation state is written from the trust of every
-  non-purged installation, as planned, so a package never proven at
-  activation can write it too. A Plugin Manager writer can register a package
-  manifest with his own key, install it without activating it and import a
-  snapshot with a huge sequence; every later genuine snapshot of that plugin
-  is then stale, also after a purge. The operator file prevents that today.
-  Proposed fix: package trust counts for revocations only while the
-  installation is active or disabled; it drops "a reinstall stays revoked"
-  for package-trust plugins until the next complete snapshot is imported.
+- Revocation state is never verified again at a decision, so a package never
+  proven at activation must not write it: a Plugin Manager writer could
+  register a manifest with his own key and make every later genuine snapshot
+  stale, even after a purge. The owner decided: a package's trust counts, for
+  grants, revocations and the read alike, only while its installation is
+  active or disabled. Core records no reliable proof for an uninstalled
+  installation (uninstall works from installed, the status observation keeps
+  only the last attempt, only the audit JSON tells), so the reinstall of a
+  package-trust plugin needs the latest snapshot imported again.
+- The licence tool draws issuance IDs at random (UUIDv4), so another plugin's
+  issuer cannot take one in advance. Grants stay keyed per issuer; a copied
+  issuance ID is a per-grant rejection instead of a failed import.
+- `"trust": null` stays refused; the runtime has to match.
