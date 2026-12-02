@@ -122,9 +122,10 @@ dispatches before it.
   files in a directory of your own (`mktemp -d`), and check `git status` and
   `git diff` for leftover mutations before every commit.
 - The compose stack of `make test-integration-postgres` pins Data Plane v2.0.0,
-  which does not serve `/internal/installation-maintenance`. Since the mirror
-  loop runs without the plugin host, Core logs "Plugin maintenance job failed"
-  every 2 seconds there; the tests do not depend on it.
+  which does not serve `/internal/installation-maintenance`. With the mirror
+  loop running without the plugin host, Core logged a failure every 2 seconds
+  there, as it would through every upgrade with mixed versions; the mirror now
+  logs only when it starts failing and when it recovers.
 - Two Control Plane worktrees share the compose project name
   `integration-tests`. Check the containers' `com.docker.compose.project.working_dir`
   label before `make clean`, whose `--remove-orphans` would also remove a

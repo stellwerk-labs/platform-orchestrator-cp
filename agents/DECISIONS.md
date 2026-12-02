@@ -157,3 +157,8 @@ decisions were accepted as recommended.
   pins the latest version, now 69.
 - No release note: release notes are written per version at release time and
   the hand-over added none either.
+- The mirror loop logs when it starts failing and when it recovers, nothing in
+  between: it polls every 2 seconds, a Data Plane without the endpoint is
+  normal during an upgrade, and the code base has no rate-limited logging to
+  reuse. Only this loop changed; the other `runEvery` jobs still log every
+  failure, at intervals of 15 seconds or more.
