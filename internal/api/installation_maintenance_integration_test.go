@@ -186,7 +186,10 @@ func TestMaintenanceReportsRequireEveryCountField(t *testing.T) {
 }
 
 // Core mirrors the Data Plane's job Runner retirement with the revision it
-// belongs to. A Data Plane that predates the setting reads as not retired.
+// belongs to, which every plugin's maintenance read goes through. A Data
+// Plane that predates the setting reads as not retired. Retirement is
+// one-way, so Core learns it at a revision it already holds; any other change
+// at an unchanged revision is refused, and plugins pause.
 func TestInstallationMaintenanceMirrorsJobRunnerRetirement(t *testing.T) {
 	db := pluginTestDatabase(t)
 	var reply atomic.Pointer[string]
@@ -194,12 +197,26 @@ func TestInstallationMaintenanceMirrorsJobRunnerRetirement(t *testing.T) {
 		_, _ = w.Write([]byte(*reply.Load()))
 	}))
 	defer dataPlane.Close()
-	server := Server{Database: db, MaintenanceDataPlaneURL: dataPlane.URL}
-	mirror := func(settings string) error {
+	service, digest := userid.NewServiceUserTokenId(), strings.Repeat("a", 64)
+	tx, err := db.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(t.Context(), `INSERT INTO plugin_packages(manifest_sha256,plugin_id,version,manifest,created_by) VALUES($1,'dev.example.mirror','1.0.0','{}',$2)`, digest, uuid.New())
+	require.NoError(t, err)
+	_, err = tx.ExecContext(t.Context(), `INSERT INTO plugin_installations(installation_uuid,plugin_id,package_sha256,state,backend_url,service_user_id,admission_checker_id,created_by,updated_by) VALUES($1,'dev.example.mirror',$2,'active','https://mirror.test',$3,$4,$5,$5)`,
+		uuid.New(), digest, service, userid.NewServiceUserTokenId(), uuid.New())
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit())
+	app := echo.New()
+	app.GET("/plugins/:pluginId/maintenance", (&Server{Database: db, MaintenanceDataPlaneURL: dataPlane.URL}).getPluginMaintenance)
+	poll := func(settings string) int {
 		t.Helper()
 		body := `{` + settings + `,"executing_deployments":0,"queued_deployments":0,"runner_reservations":0,"unsettled_admissions":0,"executing_observations":0}`
 		reply.Store(&body)
-		return server.ReconcileInstallationMaintenance(t.Context())
+		request := httptest.NewRequest(http.MethodGet, "/plugins/dev.example.mirror/maintenance", nil)
+		request.Header.Set("From", service.String())
+		response := httptest.NewRecorder()
+		app.ServeHTTP(response, request)
+		return response.Code
 	}
 	mirrored := func() model.InstallationMaintenance {
 		t.Helper()
@@ -208,13 +225,16 @@ func TestInstallationMaintenanceMirrorsJobRunnerRetirement(t *testing.T) {
 		return value
 	}
 
-	require.NoError(t, mirror(`"revision":1,"enabled":false`))
+	require.Equal(t, http.StatusOK, poll(`"revision":1,"enabled":false`))
 	require.Equal(t, model.InstallationMaintenance{Revision: 1}, mirrored())
-	require.NoError(t, mirror(`"revision":2,"enabled":false,"job_runners_retired":true`))
-	retired := model.InstallationMaintenance{Revision: 2, JobRunnersRetired: true}
+	require.Equal(t, http.StatusServiceUnavailable, poll(`"revision":1,"enabled":true,"job_runners_retired":true`))
+	require.Equal(t, http.StatusOK, poll(`"revision":1,"enabled":false,"job_runners_retired":true`))
+	retired := model.InstallationMaintenance{Revision: 1, JobRunnersRetired: true}
 	require.Equal(t, retired, mirrored())
-	require.ErrorContains(t, mirror(`"revision":2,"enabled":false,"job_runners_retired":false`), "maintenance revision changed")
+	require.Equal(t, http.StatusServiceUnavailable, poll(`"revision":1,"enabled":false,"job_runners_retired":false`))
 	require.Equal(t, retired, mirrored())
+	require.Equal(t, http.StatusOK, poll(`"revision":2,"enabled":true,"job_runners_retired":true`))
+	require.Equal(t, model.InstallationMaintenance{Revision: 2, Enabled: true, JobRunnersRetired: true}, mirrored())
 }
 
 func TestMaintenanceReadinessRefusesInventoryChangeDuringReports(t *testing.T) {

@@ -49,10 +49,14 @@ func ApplyInstallationMaintenance(ctx context.Context, db Databaser, desired Ins
 	if err = tx.QueryRowContext(ctx, `SELECT revision,enabled,job_runners_retired FROM installation_maintenance WHERE singleton FOR UPDATE`).Scan(&current.Revision, &current.Enabled, &current.JobRunnersRetired); err != nil {
 		return err
 	}
-	if desired.Revision < current.Revision || desired.Revision == current.Revision && desired != current {
+	// Retirement is one-way, so Core may learn it at a revision it holds: an
+	// older Core ran while the Data Plane retired job Runners, or schema 69 was
+	// rolled back and up again.
+	learnsRetirement := desired.Revision == current.Revision && desired.Enabled == current.Enabled && desired.JobRunnersRetired && !current.JobRunnersRetired
+	if desired.Revision < current.Revision || desired.Revision == current.Revision && desired != current && !learnsRetirement {
 		return errors.New("maintenance revision changed")
 	}
-	if desired.Revision > current.Revision {
+	if desired.Revision > current.Revision || learnsRetirement {
 		if _, err = tx.ExecContext(ctx, `UPDATE installation_maintenance SET revision=$1,enabled=$2,job_runners_retired=$3 WHERE singleton`, desired.Revision, desired.Enabled, desired.JobRunnersRetired); err != nil {
 			return err
 		}
