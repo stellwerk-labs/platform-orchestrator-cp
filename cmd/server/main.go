@@ -272,7 +272,12 @@ func main() {
 		if err != nil {
 			zap.L().Fatal("Failed to initialize the fixed Data Plane plugin port", zap.Error(err))
 		}
-		server.PluginDataPlane.Client = gateway.Client
+		// Every other Data Plane call trusts the platform roots alone; the
+		// plugin CA is for plugin backends.
+		server.PluginDataPlane.Client, err = plugins.NewServiceHTTPClient(nil)
+		if err != nil {
+			zap.L().Fatal("Failed to initialize the Data Plane plugin port transport", zap.Error(err))
+		}
 		registry.Protocols = server.PluginDataPlane
 	}
 
