@@ -305,3 +305,28 @@ LEARNINGS.md of the same date.
 - Each new test failed once against a compiling mutation of its line.
 - Validated: `make generate` without drift, `make test-unit`, golangci-lint
   v2.14.0, `go vet`, and `make test-integration-postgres`.
+
+## 2026-12-03: Plugin backends trust only the plugin CA (Control Plane)
+
+Branch `fix/plugin-ca-exclusive-trust-20261203` from `9bc51dd`. See
+DECISIONS.md and LEARNINGS.md of the same date.
+
+- `4157434` the Data Plane port gets its own client on the platform roots.
+- `894c884` refactor: `PluginBackendRoots`, `NewVerifiedHTTPClient`,
+  `LoadPluginCA`; main loads the platform roots once.
+- `577322e` an empty plugin CA file stops Core.
+- `a1fb0fd` a configured plugin CA is the only trust for plugin backends.
+- `f031aaf`, `e328663` ADRs, operator paragraph, 4.2.0-rc.3 notes.
+- `8bd9484`, `58c758a` gosec note and comments after review.
+- Mutations, each failed its test and was restored: empty-file check
+  removed; old pool (platform roots plus CA); CA merged into the real system
+  pool; no CA yields an empty pool; `InsecureSkipVerify`; old pool with the
+  `Equal` assertion removed (the handshake alone catches it); only the first
+  certificate of the bundle.
+- Validated: `make generate` without drift, `go mod tidy`, `go vet` (also
+  `-tags integration`), `make test-unit` (913 tests, 1 skipped, plus shared),
+  golangci-lint v2.14.0 at HEAD, `make release-checks`.
+- Not run: both integration tiers. The compose stack leaves
+  `PLUGIN_HOST_ENABLED` off and the package integration tests inject their
+  own transports, so neither runs this code. `894c884` to `f031aaf` fail
+  gosec; fixed in `8bd9484`.

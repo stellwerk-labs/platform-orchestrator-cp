@@ -164,3 +164,21 @@ dispatches before it.
   schema round trip or a mixed-version upgrade.
 - `opt.Opt.Must` panics when unset; guard switch cases that compare it with
   `IsSet()` first.
+
+## 2026-12-03: Plugin backends trust only the plugin CA
+
+- Before narrowing trust for one client, list every user of the shared
+  client: `gateway.Client` also carried the Data Plane port, which would have
+  inherited a rule meant for plugin backends.
+- A rule that makes a configured value exclusive turns "empty means unset"
+  into a silent off switch. Check how the chart sets the value: a required
+  Secret makes an empty placeholder likely.
+- Inject the platform root pool instead of using `SSL_CERT_FILE`, and assert
+  the chosen pool with `CertPool.Equal` as well as with a real TLS handshake:
+  the handshake alone misses a merge with the real system pool.
+- `#nosec` and lint findings show up when code moves out of `main`; run the
+  pinned golangci-lint (v2.14.0, not the 2.11.4 binary in scratch) after a
+  refactor commit, before building on it. History cannot be rewritten here,
+  so a late lint fix leaves red intermediate commits.
+- Helm renders `null` for a subchart config key literally into the
+  ConfigMap; tell operators to set `""` to clear a chart-set variable.
