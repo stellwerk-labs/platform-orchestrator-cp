@@ -85,25 +85,48 @@ operator's trust file ([plugin-entitlements.md](plugin-entitlements.md)).
 
 The proof is a plain HTTPS GET of the plugin status path at the backend
 origin of the installation. It establishes that whatever answers at that
-origin reports the installation UUID and the package digest. It does not
-establish that the plugin runtime verified that package:
+origin, with a certificate Core trusts for plugin backends, reports the
+installation UUID and the package digest. It does not establish that the
+plugin runtime verified that package:
 
 - A Plugin Manager writer chooses the backend origin when he creates an
   installation.
-- The status client trusts the platform's system roots plus the plugin CA.
+- Core trusts certificates of plugin backends as follows (built 2026-12-03,
+  for status reads, operation calls and maintenance reads alike). With a
+  plugin CA configured (`PLUGIN_CA_FILE`), it trusts only that CA bundle.
+  Without one, it trusts the platform's system roots.
 
-So a writer who can stand up an HTTPS endpoint with a publicly trusted
-certificate that answers the status path can forge the proof. He purges the
-genuine installation, which needs its safety work settled, registers a
-package with a plugin manifest that brings his own key, creates an
-installation with his origin and activates it. His key then licenses the
-plugin ID and writes its revocation state. What this gains inside a plugin
-depends on whether the plugin pins the installation UUID in the requests Core
-signs for it.
+So a writer who can stand up an HTTPS endpoint that answers the status path
+with a certificate Core trusts can forge the proof. He purges the genuine
+installation, which needs its safety work settled, registers a package with a
+plugin manifest that brings his own key, creates an installation with his
+origin and activates it. His key then licenses the plugin ID and writes its
+revocation state. What this gains inside a plugin depends on whether the
+plugin pins the installation UUID in the requests Core signs for it.
 
-Open mitigations, not built:
+Who can obtain such a certificate:
 
-- When a plugin CA is configured, the status client trusts only that CA.
+- Without a plugin CA, anyone with a certificate from a public CA. The
+  forgery stays open on installations that configure none.
+- With a plugin CA, anyone the plugin CA issues certificates to, and anyone
+  who runs a backend that already holds one, which is every plugin backend.
+  Through a cert-manager ClusterIssuer, anyone who may create a `Certificate`
+  or `CertificateRequest` in any namespace gets a certificate for any name.
+  The plugin CA must issue only for plugin backends, its key and its issuance
+  must be restricted (a namespaced Issuer or an approval policy), and it must
+  never be a public or widely used corporate CA.
+- With `PLUGIN_DEVELOPMENT_HTTP`, backends may use plain HTTP and nothing is
+  verified.
+
+Core reads the proof only at activation and upgrade. An installation
+activated while Core still trusted the platform roots next to the plugin CA
+is not proven again; if its backend is refused after the upgrade, it was
+proven under the wider trust and needs to be checked. Core checks no
+certificate revocation: a plugin CA whose key leaked stays trusted until it
+leaves the bundle and Core restarts.
+
+Open mitigation, not built:
+
 - An operator allowlist of backend origins that Plugin Manager writers cannot
   change.
 
