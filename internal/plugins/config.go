@@ -17,7 +17,7 @@ func LoadPluginCA(file string) ([]byte, error) {
 	if file == "" {
 		return nil, nil
 	}
-	bundle, err := os.ReadFile(file) // #nosec G304 -- the operator's PLUGIN_CA_FILE, symlinks allowed as before.
+	bundle, err := os.ReadFile(file) // #nosec G304 -- operator-configured path; may be a Secret-volume symlink.
 	if err != nil {
 		return nil, fmt.Errorf("read plugin CA bundle: %w", err)
 	}

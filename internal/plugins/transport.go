@@ -8,12 +8,12 @@ import (
 	"time"
 )
 
-// PluginBackendRoots returns the CAs Core verifies plugin backends against.
-// A Plugin Manager writer chooses each backend origin, and the status a
-// backend answers proves an activation. So once the operator configures a
-// plugin CA bundle, it is all Core trusts there: a certificate from a public
-// CA for an origin of the writer's choosing proves nothing. Without a plugin
-// CA, Core trusts the platform roots.
+// PluginBackendRoots returns the CAs Core verifies plugin backends against:
+// the plugin CA bundle alone once the operator configures one, otherwise
+// platformRoots itself, which callers must not modify. A Plugin Manager
+// writer chooses each backend origin and the status a backend answers proves
+// an activation, so a certificate from a public CA must not count once the
+// operator has named the CA for plugin backends.
 func PluginBackendRoots(platformRoots *x509.CertPool, pluginCA []byte) (*x509.CertPool, error) {
 	if len(pluginCA) == 0 {
 		return platformRoots, nil

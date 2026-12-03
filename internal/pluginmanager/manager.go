@@ -26,8 +26,7 @@ type Config struct {
 	Registry     *plugins.InstallationRegistry
 	Entitlements *pluginentitlements.Adapter
 	// StatusClient reads plugin status endpoints, whose answer proves an
-	// activation. It is the client that calls plugin operations, so it trusts
-	// the same roots (plugins.PluginBackendRoots).
+	// activation. It must trust only plugins.PluginBackendRoots.
 	StatusClient *http.Client
 	// IAM registers the capabilities of served packages. It calls IAM as
 	// Core's internal system identity.
