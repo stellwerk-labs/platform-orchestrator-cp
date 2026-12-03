@@ -17,7 +17,7 @@ func LoadPluginCA(file string) ([]byte, error) {
 	if file == "" {
 		return nil, nil
 	}
-	bundle, err := os.ReadFile(file)
+	bundle, err := os.ReadFile(file) // #nosec G304 -- the operator's PLUGIN_CA_FILE, symlinks allowed as before.
 	if err != nil {
 		return nil, fmt.Errorf("read plugin CA bundle: %w", err)
 	}
