@@ -11,7 +11,8 @@ import (
 )
 
 // LoadPluginCA reads the operator's plugin CA bundle. No file means no plugin
-// CA.
+// CA. A file that is named must hold the bundle: read as "no plugin CA", an
+// empty file would quietly drop the plugin CA an operator configured.
 func LoadPluginCA(file string) ([]byte, error) {
 	if file == "" {
 		return nil, nil
@@ -19,6 +20,9 @@ func LoadPluginCA(file string) ([]byte, error) {
 	bundle, err := os.ReadFile(file)
 	if err != nil {
 		return nil, fmt.Errorf("read plugin CA bundle: %w", err)
+	}
+	if len(bundle) == 0 {
+		return nil, fmt.Errorf("plugin CA bundle %s is empty; leave PLUGIN_CA_FILE unset to configure no plugin CA", file)
 	}
 	return bundle, nil
 }
