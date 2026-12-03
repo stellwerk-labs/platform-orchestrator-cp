@@ -237,8 +237,9 @@ plugin operation routes there.
 
 `activate` reads that status outside the serialised command, trusting only
 the operator's plugin CA when one is configured, without following
-redirects, and records what it observed. The command then serves the package registrations only when the
-plugin reports exactly the installation UUID, the package digest (the target
+redirects, and records what it observed. The command then serves the
+package registrations only when the plugin reports exactly the installation
+UUID, the package digest (the target
 of a pending upgrade, if any) and its migration generation. Otherwise it
 changes nothing and answers `409` with a stable diagnostic:
 `plugin_status_unreachable`, `plugin_status_invalid`,

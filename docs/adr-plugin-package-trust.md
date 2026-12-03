@@ -94,7 +94,10 @@ plugin runtime verified that package:
 - Core trusts certificates of plugin backends as follows (built 2026-12-03,
   for status reads, operation calls and maintenance reads alike). With a
   plugin CA configured (`PLUGIN_CA_FILE`), it trusts only that CA bundle.
-  Without one, it trusts the platform's system roots.
+  Without one, it trusts the platform's system roots. With the plugin host
+  off, Core reads no plugin CA, activates nothing and calls no plugin; only
+  the maintenance status still reads plugin backends, with the platform
+  roots.
 
 So a writer who can stand up an HTTPS endpoint that answers the status path
 with a certificate Core trusts can forge the proof. He purges the genuine
