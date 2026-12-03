@@ -19,6 +19,9 @@ func TrustedTools() []PipelineTool {
 		{Id: "resource-policy", Name: "Resource policy", Phase: "plan_check", Description: "Require a successful exact-plan resource-policy check.", RequiredCapabilities: []string{"local.exec", "artifacts.read"}},
 		{Id: "bootstrap-database", Name: "Bootstrap database", Phase: "post_apply", Description: "Run the operator-approved local database bootstrap task with its durable receipt.", RequiredCapabilities: []string{"local.exec", "database.local"}},
 		{Id: "bootstrap-lost-ack", Name: "Database bootstrap (recovery demo)", Phase: "post_apply", Description: "Demo task deliberately loses its acknowledgement; retry resumes only this task.", RequiredCapabilities: []string{"local.exec", "database.local"}},
+		// Built into native agents, not an installed executable. It holds only a
+		// direct Apply: a reviewed recipe's exact Plan is approved by a human anyway.
+		{Id: string(StateGuard), Name: "State guard", Phase: "pre_plan", Description: "Hold a direct Apply for a human approval when the state is empty although the platform recorded resources. Built into native agents.", RequiredCapabilities: []string{"state.guard.v1"}},
 	}
 }
 
@@ -50,9 +53,14 @@ func ValidateRecipe(recipe PipelineRecipe) error {
 		tools[tool.Id] = tool.Phase
 	}
 	seen := map[string]bool{}
-	previous := 0
+	previous, guards := 0, 0
 	phases := map[PipelineRecipeStepPhase]int{PrePlan: 1, PlanCheck: 2, PostApply: 3}
 	for _, step := range recipe.Steps {
+		if step.ToolId == StateGuard {
+			if guards++; guards > 1 || recipe.Strategy != Apply {
+				return fmt.Errorf("the state guard holds only a direct Apply and may appear once")
+			}
+		}
 		phase, found := tools[string(step.ToolId)]
 		if !found || phase != string(step.Phase) || !recipeIdentifier.MatchString(step.Id) || seen[step.Id] || step.Parameters == nil || len(step.Parameters) != 0 {
 			return fmt.Errorf("steps require unique bounded IDs, approved tools in their declared phases and empty typed parameters")

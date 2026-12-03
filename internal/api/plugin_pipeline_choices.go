@@ -83,9 +83,17 @@ func (s *Server) pipelineRunnerCompatibility(ctx context.Context, tx model.Tx, e
 	}
 	return found, protocol, nil
 }
+// stateGuardTool is built into native agents; a job Runner that lists its
+// capability still cannot run it, and the Data Plane refuses such a pairing.
+const stateGuardTool p.PipelineRecipeStepToolId = "state-guard"
+
 func recipeCompatibility(recipe p.PipelineRecipe, available map[string]bool, protocol string) p.PipelineCompatibility {
 	required := []string{protocol, "pipeline.recipe.v1"}
 	for _, step := range recipe.Steps {
+		if step.ToolId == stateGuardTool && protocol != string(NativeTargetPipelineV2) {
+			reason := "The state guard needs a native agent"
+			return p.PipelineCompatibility{Compatible: false, Reason: &reason}
+		}
 		for _, tool := range p.TrustedTools() {
 			if tool.Id == string(step.ToolId) {
 				required = append(required, tool.RequiredCapabilities...)
