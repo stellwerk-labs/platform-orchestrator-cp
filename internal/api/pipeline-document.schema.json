@@ -80,7 +80,8 @@
             "validate-manifest",
             "resource-policy",
             "bootstrap-database",
-            "bootstrap-lost-ack"
+            "bootstrap-lost-ack",
+            "state-guard"
           ],
           "type": "string"
         }
