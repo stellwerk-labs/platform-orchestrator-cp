@@ -330,3 +330,7 @@ DECISIONS.md and LEARNINGS.md of the same date.
   `PLUGIN_HOST_ENABLED` off and the package integration tests inject their
   own transports, so neither runs this code. `894c884` to `f031aaf` fail
   gosec; fixed in `8bd9484`.
+
+## 2026-12-03: State guard in the step catalogue
+
+`state-guard` joins the recipe tool enum, the editor schema and `TrustedTools` with two `ValidateRecipe` rules; plugin choices refuse it for job Runners. Tests: the shared catalogue test (entry, capability, `apply` only, once) and the plugin compatibility test, each shown to fail with its rule mutated. The Control Plane unit tier also passed once with a temporary local replace of the shared module, to prove the later `go.mod` bump builds. See DECISIONS.md.

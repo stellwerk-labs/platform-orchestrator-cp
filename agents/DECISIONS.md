@@ -282,3 +282,20 @@ read-only agents.
 - The plugin CA path keeps `os.ReadFile` with a `#nosec G304`: confining it
   like the entitlement file reader would refuse symlinked files that work
   today (Secret volumes without `subPath`).
+
+## 2026-12-03: State guard in the step catalogue
+
+- The product owner decided that operators' own pipelines may include the
+  Data Plane's state guard. `pipelineapi.TrustedTools` lists `state-guard`
+  (phase `pre_plan`, required capability `state.guard.v1`); `ValidateRecipe`
+  allows it only in `apply` recipes and at most once: a reviewed recipe's exact
+  Plan is approved by a human anyway, and agents refuse the guard there.
+- Plugin pipeline choices treat it as native-only: a job Runner listing the
+  capability still cannot run the built-in step, and the Data Plane refuses
+  that pairing.
+- Order of activation: Core's server reads the catalogue from the published
+  shared module (no local replace since `64328c4`), so the entry takes effect
+  in Core only after a shared release with it and a `go.mod` bump. An older
+  Data Plane refuses a recipe with the step and with it the project's whole
+  pipeline list, so every Data Plane is upgraded before such a recipe is
+  published.
