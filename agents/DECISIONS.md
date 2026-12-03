@@ -158,7 +158,8 @@ registered under it are the package's own.
   middleware runs.
 - The activation proof can be forged by a writer who controls an HTTPS
   endpoint with a publicly trusted certificate. Documented in the ADR;
-  plugin-CA-only roots and an origin allowlist stay open.
+  plugin-CA-only roots were built on 2026-12-03 (below), an origin allowlist
+  stays open.
 
 ## 2026-12-02: Retiring job Runners in Core
 
@@ -241,3 +242,43 @@ decisions were accepted as recommended.
   normal during an upgrade, and the code base has no rate-limited logging to
   reuse. Only this loop changed; the other `runEvery` jobs still log every
   failure, at intervals of 15 seconds or more.
+
+## 2026-12-03: Plugin backends trust only the plugin CA
+
+Owner approval (2026-12-03, answer to the R1 question of the licence trust
+review): "Ist eine Plugin-CA gesetzt, vertraut Core für Plugin-Backends nur
+noch ihr", accepting that installations whose plugin backend serves a
+certificate from a public CA break. Plan review and diff review by fresh
+read-only agents.
+
+- One rule for every request to an installation's backend origin: status
+  reads (the activation proof), operation calls and maintenance reads. They
+  already shared `gateway.Client`. Status-only would leave an installation
+  that works until its next plugin upgrade fails; one rule fails at the Core
+  upgrade, where operators look, and is one sentence to explain.
+- Rule: a configured plugin CA bundle is the only trust for plugin backends;
+  without one, the platform roots. `PluginBackendRoots` is a pure function
+  that takes the platform pool from main, so a test can stand a test CA in
+  for a public one. `SSL_CERT_FILE` was rejected as a seam: the system pool
+  loads once per process, so tests would depend on order.
+- The Data Plane port no longer trusts the plugin CA. It is not a plugin
+  backend (operator-set `DATA_PLANE_URL`), and every other Core call to the
+  same URL (the generated Data Plane client, the maintenance read) already
+  trusted the platform roots alone, so no working installation depends on
+  it. Keeping it would have needed a second pool rule that serves nothing.
+- An empty `PLUGIN_CA_FILE` stops Core at startup instead of meaning "no
+  plugin CA": a newline-only file already did, and the chart always sets the
+  variable, so an empty Secret key was the one quiet way to switch the
+  mitigation off. The cost (Core down on such an install, `Recreate`
+  strategy) is named in the release notes with the pre-upgrade check. An
+  unset or empty variable still means no plugin CA.
+- Not built, left open: re-proving installations activated before the
+  upgrade (release notes ask operators to check refused backends); proxy
+  handling (documented `NO_PROXY`; changing it is the owner's call);
+  stricter PEM parsing (could lock out bundles that work today); the
+  maintenance status with the plugin host off still reads plugin backends
+  with the platform roots (Core reads no plugin CA then); the origin
+  allowlist.
+- The plugin CA path keeps `os.ReadFile` with a `#nosec G304`: confining it
+  like the entitlement file reader would refuse symlinked files that work
+  today (Secret volumes without `subPath`).
