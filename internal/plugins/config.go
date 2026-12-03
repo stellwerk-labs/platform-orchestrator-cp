@@ -10,6 +10,19 @@ import (
 	"path/filepath"
 )
 
+// LoadPluginCA reads the operator's plugin CA bundle. No file means no plugin
+// CA.
+func LoadPluginCA(file string) ([]byte, error) {
+	if file == "" {
+		return nil, nil
+	}
+	bundle, err := os.ReadFile(file)
+	if err != nil {
+		return nil, fmt.Errorf("read plugin CA bundle: %w", err)
+	}
+	return bundle, nil
+}
+
 // LoadSigningKey reads the operator-owned plugin context signing key. The
 // private key is never part of discovery, manifests, logs or the plugin
 // process environment.

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
 	"fmt"
 	"log"
 	"net/http"
@@ -231,17 +232,21 @@ func main() {
 		if err := gateway.Validate(); err != nil {
 			zap.L().Fatal("Failed to initialize plugin gateway", zap.Error(err))
 		}
-		var caPEM []byte
-		if cfg.PluginCAFile != "" {
-			caPEM, err = os.ReadFile(cfg.PluginCAFile)
-			if err != nil {
-				zap.L().Fatal("Failed to read the operator plugin CA bundle", zap.Error(err))
-			}
+		platformRoots, err := x509.SystemCertPool()
+		if err != nil {
+			zap.L().Fatal("Failed to load the platform trust roots", zap.Error(err))
 		}
-		gateway.Client, err = plugins.NewServiceHTTPClient(caPEM)
+		pluginCA, err := plugins.LoadPluginCA(cfg.PluginCAFile)
+		if err != nil {
+			zap.L().Fatal("Failed to read the operator plugin CA bundle", zap.Error(err))
+		}
+		backendRoots, err := plugins.PluginBackendRoots(platformRoots, pluginCA)
 		if err != nil {
 			zap.L().Fatal("Failed to initialize verified plugin transport", zap.Error(err))
 		}
+		// Plugin operation calls, status reads and maintenance reads all go
+		// through this client.
+		gateway.Client = plugins.NewVerifiedHTTPClient(backendRoots)
 		server.PluginGateway = gateway
 		server.PluginJournalRetention = retention.Window
 		server.Plugins = registry
@@ -274,10 +279,7 @@ func main() {
 		}
 		// Every other Data Plane call trusts the platform roots alone; the
 		// plugin CA is for plugin backends.
-		server.PluginDataPlane.Client, err = plugins.NewServiceHTTPClient(nil)
-		if err != nil {
-			zap.L().Fatal("Failed to initialize the Data Plane plugin port transport", zap.Error(err))
-		}
+		server.PluginDataPlane.Client = plugins.NewVerifiedHTTPClient(platformRoots)
 		registry.Protocols = server.PluginDataPlane
 	}
 
