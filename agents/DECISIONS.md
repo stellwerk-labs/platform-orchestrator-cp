@@ -299,3 +299,8 @@ read-only agents.
   Data Plane refuses a recipe with the step and with it the project's whole
   pipeline list, so every Data Plane is upgraded before such a recipe is
   published.
+
+
+## 2026-12-04: Final RC maintenance, Codex
+
+Mirror normalized off/drain/pause while preserving legacy enabled, revision and one-way retirement; drain permits only verified operation continuation and durable receipt replay. Count operation grants and parked work for readiness; require level echo from operation plugins.

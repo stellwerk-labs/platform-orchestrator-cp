@@ -555,7 +555,7 @@ func TestUpgradeCompletesWhileMaintenanceStaysEnabled(t *testing.T) {
 			if disabled {
 				ops.installation(writer.manager.Transition(ctx, ops.command(""), id, ActionDisable))
 			}
-			policy := model.InstallationMaintenance{Revision: 2, Enabled: true}
+			policy := model.InstallationMaintenance{Revision: 2, Enabled: true, Maintenance: model.MaintenancePause}
 			require.NoError(t, model.ApplyInstallationMaintenance(ctx, db, policy))
 			raw, successor := versionedPackage(t, plugin, "1.1.0", 3)
 			push := ops.command("")

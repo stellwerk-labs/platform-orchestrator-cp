@@ -334,3 +334,12 @@ DECISIONS.md and LEARNINGS.md of the same date.
 ## 2026-12-03: State guard in the step catalogue
 
 `state-guard` joins the recipe tool enum, the editor schema and `TrustedTools` with two `ValidateRecipe` rules; plugin choices refuse it for job Runners. Tests: the shared catalogue test (entry, capability, `apply` only, once) and the plugin compatibility test, each shown to fail with its rule mutated. The Control Plane unit tier also passed once with a temporary local replace of the shared module, to prove the later `go.mod` bump builds. See DECISIONS.md.
+
+
+## 2026-12-04: Final RC maintenance, Codex
+
+User authorized local implementation, tests, docs and fresh reviews while Claude publishes the previous RC. Mirror normalized off/drain/pause while preserving legacy enabled, revision and one-way retirement; drain permits only verified operation continuation and durable receipt replay. Count operation grants and parked work for readiness; require level echo from operation plugins. Validation: make generate; make test-unit (914 unit tests plus shared); make lint; targeted real PostgreSQL integration with race (model/API/pluginmanager); real DP + Core + new Rollouts + old Drift policy/report qualification. Final older-operation-plugin compatibility check is running. No public actions, dependency additions, train/release-state mutations or Docker test stacks. Full scheduler/final-set cluster upgrade E2E remains pending until artifact qualification is available.
+
+Final validation: make test-unit reports 924 tests and 1 inherited opt-in skip. Migration regression tests passed with race on PostgreSQL16, including legacy enabled=true/false, audit backfill where applicable, and refused downgrade in drain. Independent final review approved the complete diff (5 concepts, no remaining blockers). CP cross-repository policy/report proof also passed against new and old actual Rollouts peers and old Drift. No full scheduler-to-completion or final-set cluster upgrade is claimed.
+
+Final reviewer requested pre-level upgrade coverage; added it and both migration tests passed with race. Review then approved with no remaining blockers. Full scheduler/final-set qualification stays separate from these policy/report and admission proofs.

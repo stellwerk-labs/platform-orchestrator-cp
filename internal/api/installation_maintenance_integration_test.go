@@ -114,7 +114,11 @@ func TestInstallationMaintenanceWithRealDataPlaneAndPlugins(t *testing.T) {
 		})
 		tx, err := db.BeginTx(t.Context(), nil)
 		require.NoError(t, err)
-		_, err = tx.ExecContext(t.Context(), `INSERT INTO plugin_packages(manifest_sha256,plugin_id,version,manifest,created_by) VALUES($1,$2,'1.0.0','{}',$3)`, digest, item.id, uuid.New())
+		manifest := `{}`
+		if index == 0 {
+			manifest = `{"service_grants":[{"action":"operation.activate"}]}`
+		}
+		_, err = tx.ExecContext(t.Context(), `INSERT INTO plugin_packages(manifest_sha256,plugin_id,version,manifest,created_by) VALUES($1,$2,'1.0.0',$3,$4)`, digest, item.id, manifest, uuid.New())
 		require.NoError(t, err)
 		_, err = tx.ExecContext(t.Context(), `INSERT INTO plugin_installations(installation_uuid,plugin_id,package_sha256,state,backend_url,service_user_id,admission_checker_id,created_by,updated_by) VALUES($1,$2,$3,'active',$4,$5,$6,$7,$7)`, identity, item.id, digest, backend, service, userid.NewServiceUserTokenId(), uuid.New())
 		require.NoError(t, err)
@@ -142,8 +146,75 @@ func TestInstallationMaintenanceWithRealDataPlaneAndPlugins(t *testing.T) {
 		require.False(t, plugin.Enabled)
 		require.EqualValues(t, 3, plugin.Revision)
 	}
+	// The real new Rollouts peer echoes the level; the old Drift peer has no
+	// operation grants and can remain paused under the legacy enabled alias.
+	require.True(t, value.DrainSupported)
+	request, err = http.NewRequestWithContext(t.Context(), http.MethodPut, dataPlane+"/test/maintenance", bytes.NewBufferString(`{"maintenance":"drain","revision":3}`))
+	require.NoError(t, err)
+	response, err = http.DefaultClient.Do(request)
+	require.NoError(t, err)
+	_ = response.Body.Close()
+	require.Equal(t, http.StatusOK, response.StatusCode)
+	value, err = server.installationMaintenanceStatus(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "drain", value.Maintenance)
+	require.True(t, value.DrainSupported)
+	require.Equal(t, "ready", value.State)
+	if oldSource := os.Getenv("MAINTENANCE_OLD_ROLLOUTS_SOURCE"); oldSource != "" {
+		items, _, err := server.maintenanceInventory(t.Context())
+		require.NoError(t, err)
+		for _, item := range items {
+			if item.PluginID != "dev.stellwerk.progressive-rollouts" {
+				continue
+			}
+			oldBackend := maintenancePeer(t, oldSource, "^TestMaintenanceRuntimePeer$", []string{
+				"MAINTENANCE_CORE_URL=" + core.URL, "MAINTENANCE_CORE_CA=" + ca,
+				"MAINTENANCE_CORE_TOKEN_FILE=" + filepath.Join(files, item.PluginID+".token"),
+				"STELLWERK_INSTALLATION_ID=" + item.InstallationID, "STELLWERK_PACKAGE_SHA256=" + item.PackageSHA256,
+			})
+			replaceBackend := func(backend string) {
+				t.Helper()
+				tx, err := db.BeginTx(t.Context(), nil)
+				require.NoError(t, err)
+				_, err = tx.ExecContext(t.Context(), `UPDATE plugin_installations SET backend_url=$1 WHERE plugin_id=$2`, backend, item.PluginID)
+				require.NoError(t, err)
+				require.NoError(t, tx.Commit())
+			}
+			replaceBackend(oldBackend)
+			incompatible, err := server.installationMaintenanceStatus(t.Context())
+			require.NoError(t, err)
+			require.False(t, incompatible.DrainSupported, "an actual older operation plugin cannot support drain")
+			require.Equal(t, "draining", incompatible.State)
+			replaceBackend(item.backend)
+		}
+	}
+	// Core's own grant count blocks readiness even if a plugin reports no work.
+	org, err := db.CreateOrg(t.Context(), nil, &model.Org{Id: "maintenance-open-grant", CreatedBy: uuid.New(), CreatedAt: time.Now(), Source: model.OrgSourceInternal, Plan: model.OrgPlanCustom})
+	require.NoError(t, err)
+	grantID := uuid.New()
+	tx, err := db.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(t.Context(), `INSERT INTO external_operation_grants(org_id,plugin_id,operation_id,actor_id,source_operation,intent,baseline_defaults,revision,state) VALUES($1,'dev.stellwerk.progressive-rollouts',$2,$3,'test','{}','{}',1,'suspended')`, org.Id, grantID, uuid.New())
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit())
+	value, err = server.installationMaintenanceStatus(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "draining", value.State)
+	for _, plugin := range value.Plugins {
+		if plugin.PluginID == "dev.stellwerk.progressive-rollouts" {
+			require.EqualValues(t, 1, plugin.OpenOperations)
+		}
+	}
+	tx, err = db.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(t.Context(), `UPDATE external_operation_grants SET state='released' WHERE operation_id=$1`, grantID)
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit())
+	value, err = server.installationMaintenanceStatus(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "ready", value.State)
 	// Re-enter maintenance to verify incompatible identity never produces ready.
-	request, err = http.NewRequestWithContext(t.Context(), http.MethodPut, dataPlane+"/test/maintenance", bytes.NewBufferString(`{"enabled":true,"revision":3}`))
+	request, err = http.NewRequestWithContext(t.Context(), http.MethodPut, dataPlane+"/test/maintenance", bytes.NewBufferString(`{"enabled":true,"revision":4}`))
 	require.NoError(t, err)
 	response, err = http.DefaultClient.Do(request)
 	require.NoError(t, err)
@@ -152,7 +223,7 @@ func TestInstallationMaintenanceWithRealDataPlaneAndPlugins(t *testing.T) {
 	value, err = server.installationMaintenanceStatus(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, "ready", value.State)
-	tx, err := db.BeginTx(t.Context(), nil)
+	tx, err = db.BeginTx(t.Context(), nil)
 	require.NoError(t, err)
 	replacement := strings.Repeat("c", 64)
 	_, err = tx.ExecContext(t.Context(), `INSERT INTO plugin_packages(manifest_sha256,plugin_id,version,manifest,created_by) VALUES($1,'dev.stellwerk.drift-detection','1.0.1','{}',$2)`, replacement, uuid.New())
@@ -226,15 +297,15 @@ func TestInstallationMaintenanceMirrorsJobRunnerRetirement(t *testing.T) {
 	}
 
 	require.Equal(t, http.StatusOK, poll(`"revision":1,"enabled":false`))
-	require.Equal(t, model.InstallationMaintenance{Revision: 1}, mirrored())
+	require.Equal(t, model.InstallationMaintenance{Revision: 1, Maintenance: model.MaintenanceOff}, mirrored())
 	require.Equal(t, http.StatusServiceUnavailable, poll(`"revision":1,"enabled":true,"job_runners_retired":true`))
 	require.Equal(t, http.StatusOK, poll(`"revision":1,"enabled":false,"job_runners_retired":true`))
-	retired := model.InstallationMaintenance{Revision: 1, JobRunnersRetired: true}
+	retired := model.InstallationMaintenance{Revision: 1, JobRunnersRetired: true, Maintenance: model.MaintenanceOff}
 	require.Equal(t, retired, mirrored())
 	require.Equal(t, http.StatusServiceUnavailable, poll(`"revision":1,"enabled":false,"job_runners_retired":false`))
 	require.Equal(t, retired, mirrored())
 	require.Equal(t, http.StatusOK, poll(`"revision":2,"enabled":true,"job_runners_retired":true`))
-	require.Equal(t, model.InstallationMaintenance{Revision: 2, Enabled: true, JobRunnersRetired: true}, mirrored())
+	require.Equal(t, model.InstallationMaintenance{Revision: 2, Enabled: true, JobRunnersRetired: true, Maintenance: model.MaintenancePause}, mirrored())
 }
 
 func TestMaintenanceReadinessRefusesInventoryChangeDuringReports(t *testing.T) {

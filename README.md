@@ -149,3 +149,29 @@ Use `verify-full` and `PGSSLROOTCERT` for certificate and hostname verification.
 Invalid modes fail during database initialization, before the API starts.
 These are startup settings, so restart the component after changing them.
 See the [database TLS guide](https://docs.stellwerk.dev/platform-orchestrator/docs/configure/database-tls/) for Helm examples and certificate handling.
+
+## Maintenance levels
+
+The policy field `maintenance` is `off`, `drain` or `pause`. Both maintenance
+levels return `enabled: true` for older clients. A legacy `enabled: true` write
+still selects `pause`.
+
+In `drain`, Core refuses new operation preparation and first activation with a
+final `409 plugin_operation_conflict`. Existing receipt replays and active,
+suspended or released operations can still reconcile, resume and roll back.
+Module effects require an active fenced grant. Drift scheduling and remediation
+remain paused. Ordinary users and customer CI cannot create new Deployments.
+
+Drain readiness additionally requires no active or suspended grant and no parked
+plugin work, including paused and rolling-back Rollouts. The status exposes
+`maintenance`, `drain_supported` and per-plugin `open_operations`. A plugin that
+declares `operation.activate` must echo the level; an old or unverifiable plugin
+prevents drain readiness and disables the Console's drain action.
+
+Upgrade DP and Core first, then the Rollouts plugin, then Console. An old plugin
+sees `enabled: true` and pauses. Use `pause` until all operation plugins support
+drain. The upgrade into this feature still requires finishing or cancelling
+Rollouts before enabling legacy maintenance. During subsequent upgrades, select
+`drain`, settle open Rollouts, wait for Ready, upgrade, verify a dry run, and
+select `off`. A plan-only Deployment creates new work and is refused during
+maintenance. Switching to `pause` mid-wave freezes Rollout progression.

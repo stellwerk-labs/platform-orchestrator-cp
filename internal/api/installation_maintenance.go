@@ -31,6 +31,7 @@ type maintenanceDP struct {
 type pluginMaintenanceReport struct {
 	InstallationID string `json:"installation_id"`
 	PackageSHA256  string `json:"package_sha256"`
+	Maintenance    string `json:"maintenance,omitempty"`
 	Revision       int64  `json:"revision"`
 	Enabled        bool   `json:"enabled"`
 	Unresolved     int64  `json:"unresolved"`
@@ -40,19 +41,23 @@ type pluginMaintenanceReport struct {
 type maintenancePlugin struct {
 	PluginID string `json:"plugin_id"`
 	pluginMaintenanceReport
-	Diagnostic string `json:"diagnostic,omitempty"`
-	backend    string
+	OpenOperations    int64  `json:"open_operations"`
+	Diagnostic        string `json:"diagnostic,omitempty"`
+	requiresDrainEcho bool
+	backend           string
 }
 
 type maintenanceStatus struct {
-	Revision     int64               `json:"revision"`
-	Enabled      bool                `json:"enabled"`
-	State        string              `json:"state"`
-	DataPlane    maintenanceDP       `json:"data_plane"`
-	Dispatches   int64               `json:"unsettled_dispatches"`
-	Observations int64               `json:"unresolved_observations"`
-	Plugins      []maintenancePlugin `json:"plugins"`
-	Diagnostic   string              `json:"diagnostic,omitempty"`
+	Maintenance    string              `json:"maintenance"`
+	DrainSupported bool                `json:"drain_supported"`
+	Revision       int64               `json:"revision"`
+	Enabled        bool                `json:"enabled"`
+	State          string              `json:"state"`
+	DataPlane      maintenanceDP       `json:"data_plane"`
+	Dispatches     int64               `json:"unsettled_dispatches"`
+	Observations   int64               `json:"unresolved_observations"`
+	Plugins        []maintenancePlugin `json:"plugins"`
+	Diagnostic     string              `json:"diagnostic,omitempty"`
 }
 
 func SkipMaintenanceOpenAPIValidation(c echo.Context) bool {
@@ -110,6 +115,10 @@ func (s *Server) maintenanceDesired(ctx context.Context) (maintenanceDP, error) 
 	if value.Revision < 1 || value.Executing < 0 || value.Queued < 0 || value.Runners < 0 || value.Admissions < 0 || value.Observations < 0 {
 		return value, errors.New("invalid maintenance revision")
 	}
+	value.Maintenance, err = model.ResolveMaintenance(value.Enabled, value.Maintenance)
+	if err != nil {
+		return value, err
+	}
 	return value, model.ApplyInstallationMaintenance(ctx, s.Database, value.InstallationMaintenance)
 }
 
@@ -142,7 +151,7 @@ func (s *Server) getPluginMaintenance(c echo.Context) error {
 	if err != nil {
 		return echo.NewHTTPError(503, "Maintenance state unavailable")
 	}
-	return c.JSON(200, pluginMaintenanceReport{InstallationID: id, PackageSHA256: digest, Revision: desired.Revision, Enabled: desired.Enabled})
+	return c.JSON(200, pluginMaintenanceReport{InstallationID: id, PackageSHA256: digest, Revision: desired.Revision, Enabled: desired.Enabled, Maintenance: desired.Maintenance})
 }
 
 func (s *Server) requireMaintenanceReader(c echo.Context) error {
@@ -184,7 +193,11 @@ func (s *Server) maintenanceInventory(ctx context.Context) ([]maintenancePlugin,
 	if err := tx.QueryRowContext(ctx, `SELECT revision FROM plugin_manager_state FOR SHARE`).Scan(&revision); err != nil {
 		return nil, 0, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT plugin_id,installation_uuid::text,package_sha256,backend_url FROM plugin_installations WHERE state IN ('active','disabled') ORDER BY plugin_id LIMIT 201`)
+	rows, err := tx.QueryContext(ctx, `SELECT i.plugin_id,i.installation_uuid::text,i.package_sha256,i.backend_url,
+ (SELECT count(*) FROM external_operation_grants g WHERE g.plugin_id=i.plugin_id AND g.state IN ('active','suspended')),
+ COALESCE(p.manifest->'service_grants' @> '[{"action":"operation.activate"}]'::jsonb,false)
+ FROM plugin_installations i JOIN plugin_packages p ON p.manifest_sha256=i.package_sha256 AND p.plugin_id=i.plugin_id
+ WHERE i.state IN ('active','disabled') ORDER BY i.plugin_id LIMIT 201`)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -192,7 +205,7 @@ func (s *Server) maintenanceInventory(ctx context.Context) ([]maintenancePlugin,
 	items := []maintenancePlugin{}
 	for rows.Next() {
 		var item maintenancePlugin
-		if err = rows.Scan(&item.PluginID, &item.InstallationID, &item.PackageSHA256, &item.backend); err != nil {
+		if err = rows.Scan(&item.PluginID, &item.InstallationID, &item.PackageSHA256, &item.backend, &item.OpenOperations, &item.requiresDrainEcho); err != nil {
 			return nil, 0, err
 		}
 		items = append(items, item)
@@ -225,6 +238,17 @@ func (s *Server) maintenancePluginReports(ctx context.Context, desired maintenan
 			continue
 		}
 		item.pluginMaintenanceReport = report
+		if report.Maintenance != "" && report.Maintenance != desired.Maintenance {
+			item.Diagnostic = "Plugin maintenance level has not converged."
+			converged = false
+		}
+		if desired.Maintenance == model.MaintenanceDrain && item.requiresDrainEcho && report.Maintenance != model.MaintenanceDrain {
+			item.Diagnostic = "Plugin does not support maintenance drain."
+			converged = false
+		}
+		if desired.Maintenance == model.MaintenanceDrain && (item.OpenOperations != 0 || report.Parked != 0) {
+			converged = false
+		}
 		if report.Unresolved != 0 {
 			converged = converged && !desired.Enabled
 		}
@@ -234,7 +258,7 @@ func (s *Server) maintenancePluginReports(ctx context.Context, desired maintenan
 
 func (s *Server) installationMaintenanceStatus(ctx context.Context) (maintenanceStatus, error) {
 	desired, err := s.maintenanceDesired(ctx)
-	out := maintenanceStatus{Revision: desired.Revision, Enabled: desired.Enabled, State: "running", DataPlane: desired}
+	out := maintenanceStatus{Revision: desired.Revision, Enabled: desired.Enabled, Maintenance: desired.Maintenance, DrainSupported: true, State: "running", DataPlane: desired}
 	if err != nil {
 		return out, err
 	}
@@ -243,6 +267,11 @@ func (s *Server) installationMaintenanceStatus(ctx context.Context) (maintenance
 	out.Plugins, converged, inventoryRevision, err = s.maintenancePluginReports(ctx, desired)
 	if err != nil {
 		return out, err
+	}
+	for _, item := range out.Plugins {
+		if item.requiresDrainEcho && item.Maintenance != model.MaintenanceOff && item.Maintenance != model.MaintenanceDrain && item.Maintenance != model.MaintenancePause {
+			out.DrainSupported = false
+		}
 	}
 	final, err := s.maintenanceDesired(ctx)
 	if err != nil || final.InstallationMaintenance != desired.InstallationMaintenance {

@@ -182,3 +182,10 @@ dispatches before it.
   so a late lint fix leaves red intermediate commits.
 - Helm renders `null` for a subchart config key literally into the
   ConfigMap; tell operators to set `""` to clear a chart-set variable.
+
+
+## 2026-12-04: Final RC maintenance, Codex
+
+New worktrees need make generate before API tests because baseline mocks are ignored. Native PostgreSQL16 on a private Unix socket avoids train-stack ports. Use the CI-pinned golangci-lint2.11.4 and GOTOOLCHAIN=go1.26.11 together; an unpinned Go1.27 stdlib crashes the older linter.
+
+Exact CI linter for this repository: golangci-lint 2.14.0. Read each workflow independently; CP and DP use different versions. Do not run golangci-lint processes concurrently, its global lock is shared across worktrees.

@@ -242,6 +242,15 @@ func ApplyExternalGrantCommand(ctx context.Context, db Databaser, command Extern
 		return nil, err
 	}
 	grant, err := readExternalGrant(ctx, tx, command.OrgID, command.PluginID, command.OperationID)
+	if command.Action == grantPrepare || command.Action == grantActivate && err == nil && grant.State == grantStatePrepared {
+		var enabled bool
+		if policyErr := tx.QueryRowContext(ctx, `SELECT revision>0 AND enabled FROM installation_maintenance WHERE singleton FOR SHARE`).Scan(&enabled); policyErr != nil {
+			return nil, policyErr
+		}
+		if enabled {
+			return nil, NewErrConflict("installation maintenance refuses a new operation")
+		}
+	}
 	if command.Action == grantPrepare {
 		if err == nil {
 			return nil, NewErrConflict("operation intent is already frozen")

@@ -82,6 +82,19 @@
                       "items": {
                         "$ref": "#/components/schemas/PluginMaintenanceReport"
                       }
+                    },
+                    "maintenance": {
+                      "type": "string",
+                      "enum": [
+                        "off",
+                        "drain",
+                        "pause"
+                      ],
+                      "description": "off accepts new work; drain finishes admitted operations; pause stops plugin progression. Legacy enabled is true for drain and pause."
+                    },
+                    "drain_supported": {
+                      "type": "boolean",
+                      "description": "Every operation plugin reports its maintenance level. False for incompatible or unverifiable plugins."
                     }
                   }
                 }
@@ -135,6 +148,15 @@
           },
           "enabled": {
             "type": "boolean"
+          },
+          "maintenance": {
+            "type": "string",
+            "enum": [
+              "off",
+              "drain",
+              "pause"
+            ],
+            "description": "off accepts new work; drain finishes admitted operations; pause stops plugin progression. Legacy enabled is true for drain and pause."
           }
         }
       },
@@ -174,6 +196,21 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "maintenance": {
+            "type": "string",
+            "enum": [
+              "off",
+              "drain",
+              "pause"
+            ],
+            "description": "off accepts new work; drain finishes admitted operations; pause stops plugin progression. Legacy enabled is true for drain and pause."
+          },
+          "open_operations": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Core count of active or suspended operation grants, supplied in operator status."
           }
         }
       },
