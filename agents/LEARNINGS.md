@@ -198,3 +198,5 @@ Exact CI linter for this repository: golangci-lint 2.14.0. Read each workflow in
 ## 2026-12-04: Plugin host transport verification
 
 - The protocol harness leaves Gateway.Client nil by design. Production initialization sets the transport before serving; the Plugin Manager already requires a client.
+
+- A positive request plus a zero-handler check after changing only the serving CA distinguishes transport wiring failures from application refusals.

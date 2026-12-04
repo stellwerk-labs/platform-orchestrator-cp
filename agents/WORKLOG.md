@@ -354,3 +354,5 @@ Final follow-up: fenced maintenance-level downgrades against concurrent policy w
 ## 2026-12-04: Plugin host transport test seam
 
 - Moved the existing host initialization block into `configurePluginHost` so a local TLS integration test can exercise the same Gateway, Manager and fixed Data Plane wiring used by startup. The existing per-client roots and nil defaults stay in their owning components. The command, Gateway and Manager unit tests and CI-pinned golangci-lint 2.14.0 passed.
+
+- The startup integration test used disposable PostgreSQL state and 2 independently generated CAs. Manager status and Gateway accepted the plugin CA, and the fixed Data Plane port accepted the platform CA. The inverse chain reached zero HTTP handlers at the same URLs. Integration-tag Go lint 2.14.0 reported 0 issues.
