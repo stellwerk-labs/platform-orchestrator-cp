@@ -343,3 +343,5 @@ User authorized local implementation, tests, docs and fresh reviews while Claude
 Final validation: make test-unit reports 924 tests and 1 inherited opt-in skip. Migration regression tests passed with race on PostgreSQL16, including legacy enabled=true/false, audit backfill where applicable, and refused downgrade in drain. Independent final review approved the complete diff (5 concepts, no remaining blockers). CP cross-repository policy/report proof also passed against new and old actual Rollouts peers and old Drift. No full scheduler-to-completion or final-set cluster upgrade is claimed.
 
 Final reviewer requested pre-level upgrade coverage; added it and both migration tests passed with race. Review then approved with no remaining blockers. Full scheduler/final-set qualification stays separate from these policy/report and admission proofs.
+
+Final follow-up: fenced maintenance-level downgrades against concurrent policy writers. CP reuses its existing migration-guard concurrency test; DP adds the matching real-PostgreSQL regression. Both race runs passed, and the final reviewer approved the guard hardening without blockers.

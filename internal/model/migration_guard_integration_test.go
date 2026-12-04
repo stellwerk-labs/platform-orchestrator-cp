@@ -62,6 +62,7 @@ func TestDowngradeGuardsWaitForOpenWriters(t *testing.T) {
 		args    []any
 		refusal string
 	}{
+		{70, `UPDATE installation_maintenance SET revision=1,enabled=true,maintenance='drain' WHERE singleton`, nil, "switch maintenance to pause or off"},
 		{67, `INSERT INTO plugin_entitlement_revocation_snapshots(plugin_id,issuer,revocation_sequence,cose,digest,key_id,issued_at,trust_class,importer,source_digest)
 			VALUES('dev.example.workflow','issuer.example',1,'\x01',$1,'\x01',now(),'development','internal_system',$1)`, []any{sum(nil)}, "cannot downgrade while per-plugin revocation snapshots exist"},
 		{68, `INSERT INTO plugin_packages(manifest_sha256,plugin_id,version,manifest,plugin_manifest,created_by) VALUES($1,'dev.example.workflow','1.0.0','{}',$2,$3)`,

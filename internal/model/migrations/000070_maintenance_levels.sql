@@ -5,6 +5,7 @@ ALTER TABLE installation_maintenance ALTER COLUMN maintenance SET NOT NULL,
  ADD CONSTRAINT installation_maintenance_level CHECK (maintenance IN ('off','drain','pause')),
  ADD CONSTRAINT installation_maintenance_alias CHECK (enabled = (maintenance <> 'off'));
 -- +goose Down
+LOCK TABLE installation_maintenance IN ACCESS EXCLUSIVE MODE;
 -- +goose StatementBegin
 DO $$ BEGIN
  IF EXISTS (SELECT 1 FROM installation_maintenance WHERE maintenance = 'drain') THEN
