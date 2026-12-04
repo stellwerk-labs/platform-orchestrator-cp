@@ -350,3 +350,7 @@ Final follow-up: fenced maintenance-level downgrades against concurrent policy w
 ## 2026-12-04: Native Runner retry contract
 
 - Both unsafe and read_only registrations returned 201 before the change. The real HTTP/PostgreSQL test now checks Create, PATCH, existing rows and recovery to receipt. Focused protocol tests and CI-pinned golangci-lint 2.14.0 passed. See `DECISIONS.md` and `LEARNINGS.md`.
+
+## 2026-12-04: Plugin host transport test seam
+
+- Moved the existing host initialization block into `configurePluginHost` so a local TLS integration test can exercise the same Gateway, Manager and fixed Data Plane wiring used by startup. The existing per-client roots and nil defaults stay in their owning components. The command, Gateway and Manager unit tests and CI-pinned golangci-lint 2.14.0 passed.

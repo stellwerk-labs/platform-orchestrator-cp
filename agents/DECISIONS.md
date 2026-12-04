@@ -311,3 +311,7 @@ The downgrade takes ACCESS EXCLUSIVE on the policy table before checking drain, 
 ## 2026-12-04: Native Runner retry contract
 
 - Require receipt for new or changed native post-Apply catalogue entries. Preserve the existing generic validator for reads and unrelated updates of stored profiles.
+
+## 2026-12-04: Plugin host transport verification
+
+- Exercise the bootstrap function used by the enabled host path. Continue to obtain platform roots from the system pool in the server entry point and keep the configured plugin CA exclusive for backend clients.

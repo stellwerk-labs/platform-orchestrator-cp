@@ -194,3 +194,7 @@ Exact CI linter for this repository: golangci-lint 2.14.0. Read each workflow in
 ## 2026-12-04: Native Runner retry contract
 
 - Runner registration validates the merged configuration, so the new retry rule must distinguish actual catalogue changes from unrelated PATCHes.
+
+## 2026-12-04: Plugin host transport verification
+
+- The protocol harness leaves Gateway.Client nil by design. Production initialization sets the transport before serving; the Plugin Manager already requires a client.
