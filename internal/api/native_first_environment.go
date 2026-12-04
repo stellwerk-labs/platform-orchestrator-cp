@@ -53,7 +53,7 @@ func validateNativeFirstRunner(runner *model.Runner) error {
 	if runner.RunnerType != string(RunnerTypeNativeAgent) || runner.Uuid == uuid.Nil || runner.RunnerConfiguration["native_execution"] == nil {
 		return model.NewErrConflict("Native-first Runner catalogue is disabled or unavailable")
 	}
-	if err := validateRunnerNativeExecution(runner.RunnerConfiguration); err != nil {
+	if err := validateRunnerNativeExecution(runner.RunnerConfiguration, false); err != nil {
 		return model.NewErrConflict("Native-first Runner configuration is unavailable: " + err.Error())
 	}
 	if _, _, err := runner.StateStorageDigest(); err != nil {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -23,8 +24,9 @@ type runnerExecutionConfiguration struct {
 }
 
 // Validate the final configuration: a PATCH may omit capabilities or protocols
-// while preserving an existing catalogue that still depends on them.
-func validateRunnerNativeExecution(configuration any) error {
+// while preserving an existing catalogue that still depends on them. Apply the
+// current retry contract when a native catalogue is written.
+func validateRunnerNativeExecution(configuration any, catalogueChanged bool) error {
 	encoded, err := json.Marshal(configuration)
 	if err != nil {
 		return errors.New("invalid Runner execution configuration")
@@ -60,6 +62,9 @@ func validateRunnerNativeExecution(configuration any) error {
 		}
 		if err := validateRunnerExecutionTool(tool, config.Capabilities); err != nil {
 			return err
+		}
+		if catalogueChanged && config.Type == RunnerTypeNativeAgent && tool.Phase == PostApply && tool.Retry != RunnerExecutionToolRetryReceipt {
+			return fmt.Errorf("native Runner post_apply tool %q requires retry %q", tool.Id, RunnerExecutionToolRetryReceipt)
 		}
 		seen[tool.Id] = true
 	}

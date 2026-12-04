@@ -306,3 +306,8 @@ read-only agents.
 Mirror normalized off/drain/pause while preserving legacy enabled, revision and one-way retirement; drain permits only verified operation continuation and durable receipt replay. Count operation grants and parked work for readiness; require level echo from operation plugins.
 
 The downgrade takes ACCESS EXCLUSIVE on the policy table before checking drain, preventing an operator write between the refusal check and column removal.
+
+
+## 2026-12-04: Native Runner retry contract
+
+- Require receipt for new or changed native post-Apply catalogue entries. Preserve the existing generic validator for reads and unrelated updates of stored profiles.

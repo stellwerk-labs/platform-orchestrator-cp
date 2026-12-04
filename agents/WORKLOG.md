@@ -345,3 +345,8 @@ Final validation: make test-unit reports 924 tests and 1 inherited opt-in skip. 
 Final reviewer requested pre-level upgrade coverage; added it and both migration tests passed with race. Review then approved with no remaining blockers. Full scheduler/final-set qualification stays separate from these policy/report and admission proofs.
 
 Final follow-up: fenced maintenance-level downgrades against concurrent policy writers. CP reuses its existing migration-guard concurrency test; DP adds the matching real-PostgreSQL regression. Both race runs passed, and the final reviewer approved the guard hardening without blockers.
+
+
+## 2026-12-04: Native Runner retry contract
+
+- Both unsafe and read_only registrations returned 201 before the change. The real HTTP/PostgreSQL test now checks Create, PATCH, existing rows and recovery to receipt. Focused protocol tests and CI-pinned golangci-lint 2.14.0 passed. See `DECISIONS.md` and `LEARNINGS.md`.

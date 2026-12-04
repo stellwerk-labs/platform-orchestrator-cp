@@ -48,7 +48,8 @@ func (s *Server) tryMakeRunnerConfigurationUpdate(
 	if err := applyRunnerConfigurationClears(updated, patchRequest); err != nil {
 		return nil, nil, err
 	}
-	if err := validateRunnerNativeExecution(updated); err != nil {
+	catalogueChanged := !reflect.DeepEqual(existingRunner.RunnerConfiguration["native_execution"], updated["native_execution"])
+	if err := validateRunnerNativeExecution(updated, catalogueChanged); err != nil {
 		return nil, nil, err
 	}
 
@@ -444,7 +445,7 @@ func checkCreateBodyRunnerConfigurationStrict(runnerConfiguration RunnerConfigur
 	if native, ok := parsedConfiguration.(*NativeAgentRunnerConfiguration); ok && (native.NativeExecution == nil || native.Capabilities == nil || native.SupportedProtocols == nil) {
 		return runnerType, nil, errors.New("native Runner Create requires inventory, capabilities and supported_protocols")
 	}
-	if err := validateRunnerNativeExecution(parsedConfiguration); err != nil {
+	if err := validateRunnerNativeExecution(parsedConfiguration, true); err != nil {
 		return runnerType, nil, err
 	}
 	return runnerType, parsedConfiguration, nil

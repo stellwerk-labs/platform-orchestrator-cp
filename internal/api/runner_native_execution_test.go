@@ -20,7 +20,7 @@ func TestRunnerNativeExecutionTypedUpdatesPreserveAndClear(t *testing.T) {
 			_, parsed, err := checkUpdateBodyRunnerConfigurationStrict(update)
 			require.NoError(t, err)
 			configuration := updateRunnerConfiguration(map[string]any{"type": runnerType}, parsed)
-			require.NoError(t, validateRunnerNativeExecution(configuration))
+			require.NoError(t, validateRunnerNativeExecution(configuration, false))
 			public, err := json.Marshal(apiRunnerFromDbRunner(model.Runner{RunnerType: runnerType, RunnerConfiguration: configuration}))
 			require.NoError(t, err)
 			require.Contains(t, string(public), `"native_execution"`)
@@ -84,7 +84,7 @@ func TestRunnerNativeExecutionRejectsInvalidInventory(t *testing.T) {
 			require.NoError(t, json.Unmarshal([]byte(nativeCatalogueFixture), &catalogue))
 			tool := catalogue["tools"].([]any)[0].(map[string]any)
 			tc.change(catalogue, tool)
-			err := validateRunnerNativeExecution(map[string]any{"native_execution": catalogue, "supported_protocols": []string{"stellwerk.pipeline/v1"}, "capabilities": []string{"local.exec"}})
+			err := validateRunnerNativeExecution(map[string]any{"native_execution": catalogue, "supported_protocols": []string{"stellwerk.pipeline/v1"}, "capabilities": []string{"local.exec"}}, false)
 			require.Error(t, err)
 			require.NotContains(t, err.Error(), "private-canary")
 		})
@@ -95,14 +95,14 @@ func TestRunnerNativeExecutionCrossFieldConsistency(t *testing.T) {
 	var catalogue map[string]any
 	require.NoError(t, json.Unmarshal([]byte(nativeCatalogueFixture), &catalogue))
 	configuration := map[string]any{"native_execution": catalogue, "supported_protocols": []string{"stellwerk.pipeline/v1"}, "capabilities": []string{"local.exec"}}
-	require.NoError(t, validateRunnerNativeExecution(configuration))
+	require.NoError(t, validateRunnerNativeExecution(configuration, false))
 	delete(configuration, "capabilities")
-	require.ErrorContains(t, validateRunnerNativeExecution(configuration), "undeclared capability")
+	require.ErrorContains(t, validateRunnerNativeExecution(configuration, false), "undeclared capability")
 	configuration["capabilities"] = []string{"local.exec"}
 	delete(configuration, "supported_protocols")
-	require.ErrorContains(t, validateRunnerNativeExecution(configuration), "native pipeline protocol")
+	require.ErrorContains(t, validateRunnerNativeExecution(configuration, false), "native pipeline protocol")
 	delete(configuration, "native_execution")
-	require.NoError(t, validateRunnerNativeExecution(configuration), "legacy Runners remain valid")
+	require.NoError(t, validateRunnerNativeExecution(configuration, false), "legacy Runners remain valid")
 }
 
 func TestNativeAgentPatchRefusesRawKeyAndCapacityNull(t *testing.T) {

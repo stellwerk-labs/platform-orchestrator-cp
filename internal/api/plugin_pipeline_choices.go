@@ -74,7 +74,7 @@ func (s *Server) pipelineRunnerCompatibility(ctx context.Context, tx model.Tx, e
 	if runner.RunnerType == string(RunnerTypeNativeAgent) || config.Type == RunnerTypeNativeAgent {
 		protocol = "stellwerk.pipeline/v2"
 		if runner.RunnerType != string(RunnerTypeNativeAgent) || config.Type != RunnerTypeNativeAgent ||
-			len(config.NativeExecution) == 0 || validateRunnerNativeExecution(runner.RunnerConfiguration) != nil {
+			len(config.NativeExecution) == 0 || validateRunnerNativeExecution(runner.RunnerConfiguration, false) != nil {
 			return found, protocol, nil
 		}
 	}
@@ -83,6 +83,7 @@ func (s *Server) pipelineRunnerCompatibility(ctx context.Context, tx model.Tx, e
 	}
 	return found, protocol, nil
 }
+
 // stateGuardTool is built into native agents; a job Runner that lists its
 // capability still cannot run it, and the Data Plane refuses such a pairing.
 const stateGuardTool p.PipelineRecipeStepToolId = "state-guard"
