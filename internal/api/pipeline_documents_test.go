@@ -145,6 +145,11 @@ func TestPipelineDocumentGeneratedSchemaMatchesOpenAPI(t *testing.T) {
 	require.NotNil(t, original)
 	spec, err := api.GetSpec()
 	require.NoError(t, err)
+	// The editor offers new authoring choices. The wire enum still describes
+	// already published definitions as well.
+	tool := spec.Components.Schemas["PipelineRecipeStep"].Value.Properties["tool_id"].Value
+	delete(tool.Extensions, "x-retired-pipeline-tools")
+	tool.Enum = []any{"validate-manifest", "state-guard", "manual-approval", "cost-increase", "curl"}
 	for name, projectedDefinition := range projected.Components.Schemas {
 		expected, err := json.Marshal(spec.Components.Schemas[name])
 		require.NoError(t, err)

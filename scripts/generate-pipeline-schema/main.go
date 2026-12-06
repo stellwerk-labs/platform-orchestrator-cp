@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -49,9 +50,18 @@ func projectSchema(value any, schemas, definitions map[string]any) any {
 func projectSchemaObject(node, schemas, definitions map[string]any) map[string]any {
 	out := map[string]any{}
 	for key, child := range node {
-		if key == "$ref" {
+		switch key {
+		case "$ref":
 			out[key] = projectSchemaReference(child.(string), schemas, definitions)
-		} else {
+		case "x-retired-pipeline-tools":
+			continue
+		case "enum":
+			options := child.([]any)
+			retired, _ := node["x-retired-pipeline-tools"].([]any)
+			out[key] = slices.DeleteFunc(slices.Clone(options), func(option any) bool {
+				return slices.Contains(retired, option)
+			})
+		default:
 			out[key] = projectSchema(child, schemas, definitions)
 		}
 	}

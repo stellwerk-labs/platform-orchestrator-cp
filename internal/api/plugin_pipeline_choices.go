@@ -95,11 +95,11 @@ func recipeCompatibility(recipe p.PipelineRecipe, available map[string]bool, pro
 			reason := "The state guard needs a native agent"
 			return p.PipelineCompatibility{Compatible: false, Reason: &reason}
 		}
-		for _, tool := range p.TrustedTools() {
-			if tool.Id == string(step.ToolId) {
-				required = append(required, tool.RequiredCapabilities...)
-			}
+		if step.ToolId == p.Curl && protocol != string(NativeTargetPipelineV2) {
+			reason := "Curl needs a native agent"
+			return p.PipelineCompatibility{Compatible: false, Reason: &reason}
 		}
+		required = append(required, p.ToolRequirements(step.ToolId)...)
 	}
 	if recipe.Cost != nil && recipe.Cost.Enabled {
 		required = append(required, "cost.infracost.v1")

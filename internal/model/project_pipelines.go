@@ -380,6 +380,9 @@ func publishPipelineRevision(ctx context.Context, tx Tx, project *Project, actor
 	if count >= 1000 {
 		return value, NewErrConflict("project published pipeline limit of 1000 reached")
 	}
+	if err := p.ValidateDraft(draft.Slug, draft.Name, draft.Definition); err != nil {
+		return value, NewErrBadRequest(err.Error())
+	}
 	digest, err := p.RecipeDigest(draft.Name, draft.Definition)
 	if err != nil {
 		return value, NewErrBadRequest(err.Error())

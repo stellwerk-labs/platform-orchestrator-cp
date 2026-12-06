@@ -65,7 +65,40 @@
         },
         "parameters": {
           "additionalProperties": false,
-          "type": "object"
+          "properties": {
+            "abort_on_error": {
+              "type": "boolean"
+            },
+            "method": {
+              "enum": [
+                "GET",
+                "POST"
+              ],
+              "type": "string"
+            },
+            "query": {
+              "additionalProperties": {
+                "maxLength": 256,
+                "type": "string"
+              },
+              "maxProperties": 32,
+              "type": "object"
+            },
+            "send_context": {
+              "type": "boolean"
+            },
+            "timeout_seconds": {
+              "maximum": 14400,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "url": {
+              "maxLength": 4096,
+              "type": "string"
+            }
+          },
+          "type": "object",
+          "x-go-type": "map[string]interface{}"
         },
         "phase": {
           "enum": [
@@ -78,10 +111,10 @@
         "tool_id": {
           "enum": [
             "validate-manifest",
-            "resource-policy",
-            "bootstrap-database",
-            "bootstrap-lost-ack",
-            "state-guard"
+            "state-guard",
+            "manual-approval",
+            "cost-increase",
+            "curl"
           ],
           "type": "string"
         }
