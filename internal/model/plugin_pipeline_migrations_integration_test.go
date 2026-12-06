@@ -3,16 +3,16 @@
 package model
 
 import (
-	"fmt"
+	"io/fs"
+	"testing"
+	"testing/fstest"
+	"time"
+
 	"github.com/google/uuid"
 	"github.com/pressly/goose/v3"
 	p "github.com/stellwerk-labs/platform-orchestrator-cp/shared/v3/pipelineapi"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
-	"io/fs"
-	"testing"
-	"testing/fstest"
-	"time"
 )
 
 func TestPluginPipelineMigrationHistories(t *testing.T) {
@@ -81,7 +81,12 @@ func TestPluginPipelineMigrationHistories(t *testing.T) {
 				require.Positive(t, count)
 			}
 			versions := appliedMigrations(t, sqlDB)
-			require.Equal(t, int64(69), versions[len(versions)-1], fmt.Sprint(versions))
+			require.NotEmpty(t, versions)
+			embedded, err := goose.CollectMigrations("migrations", 0, goose.MaxVersion)
+			require.NoError(t, err)
+			latest, err := embedded.Last()
+			require.NoError(t, err)
+			require.Equalf(t, latest.Version, versions[len(versions)-1], "applied migrations: %v", versions)
 		})
 	}
 }

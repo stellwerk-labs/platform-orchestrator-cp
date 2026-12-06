@@ -3,6 +3,7 @@
 package api
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -72,7 +73,10 @@ func TestNativePipelineChoicesResolvePublishedDirectionalDefaults(t *testing.T) 
 	for _, slug := range []string{"forward", "rollback", "checked"} {
 		recipe := p.PipelineRecipe{Strategy: p.Reviewed, Steps: []p.PipelineRecipeStep{}}
 		if slug == "checked" {
-			recipe.Steps = []p.PipelineRecipeStep{{Id: "policy", ToolId: p.ResourcePolicy, Phase: p.PlanCheck, Parameters: map[string]any{}}}
+			recipe.Cost = &struct {
+				Enabled bool `json:"enabled"`
+			}{Enabled: true}
+			recipe.Steps = []p.PipelineRecipeStep{{Id: "cost", ToolId: p.CostIncrease, Phase: p.PlanCheck, Parameters: map[string]any{}}}
 		}
 		draft, err := model.CreatePipelineDraft(t.Context(), tx, project, grant.ActorID, p.PipelineDraftCreate{Slug: slug, Name: "Native reviewed", Definition: recipe})
 		require.NoError(t, err)
@@ -97,6 +101,14 @@ func TestNativePipelineChoicesResolvePublishedDirectionalDefaults(t *testing.T) 
 	require.Equal(t, PipelineReference{VersionId: &versions[0].Id, Digest: versions[0].Digest}, bindings.Forward)
 	require.Equal(t, &PipelineReference{VersionId: &versions[1].Id, Digest: versions[1].Digest}, bindings.Rollback)
 	checked := &PipelineReference{VersionId: &versions[2].Id, Digest: versions[2].Digest}
+	checkedIndex := slices.IndexFunc(choices.Versions, func(choice PluginPipelineChoice) bool {
+		return equalPipelineReference(choice.Reference, *checked)
+	})
+	require.GreaterOrEqual(t, checkedIndex, 0)
+	eligibility := choices.Versions[checkedIndex].Deploy
+	require.False(t, eligibility.Compatible)
+	require.NotNil(t, eligibility.Reason)
+	require.Equal(t, "Runner lacks capability: cost.infracost.v1", *eligibility.Reason)
 	_, err = server.resolvePluginPipelineBindings(t.Context(), grant.OrgID, selected, checked, nil, true, false)
 	require.ErrorContains(t, err, "pipeline_incompatible")
 	require.NotContains(t, config["supported_protocols"], "stellwerk.pipeline/v1")
