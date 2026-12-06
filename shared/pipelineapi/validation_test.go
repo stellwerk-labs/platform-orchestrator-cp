@@ -58,3 +58,58 @@ func TestStateGuardHoldsOnlyADirectApplyOnce(t *testing.T) {
 		}
 	}
 }
+
+func TestApprovalToolsAndHistoricalRecipes(t *testing.T) {
+	manual := PipelineRecipeStep{Id: "review", ToolId: ManualApproval, Phase: PlanCheck, Parameters: map[string]any{}}
+	cost := PipelineRecipeStep{Id: "cost", ToolId: CostIncrease, Phase: PlanCheck, Parameters: map[string]any{}}
+	old := PipelineRecipeStep{Id: "policy", ToolId: ResourcePolicy, Phase: PlanCheck, Parameters: map[string]any{}}
+	recipe := PipelineRecipe{Strategy: Reviewed, Steps: []PipelineRecipeStep{manual}}
+	if err := ValidateDraft("example", "Example", recipe); err != nil {
+		t.Fatal(err)
+	}
+	recipe.Steps = []PipelineRecipeStep{cost}
+	if err := ValidateDraft("example", "Example", recipe); err == nil {
+		t.Fatal("cost approval accepted with estimation disabled")
+	}
+	recipe.Cost = &struct {
+		Enabled bool `json:"enabled"`
+	}{true}
+	if err := ValidateDraft("example", "Example", recipe); err != nil {
+		t.Fatal(err)
+	}
+	recipe.Steps = []PipelineRecipeStep{manual, cost}
+	if err := ValidateDraft("example", "Example", recipe); err == nil {
+		t.Fatal("duplicate approval tools accepted")
+	}
+	recipe.Steps = []PipelineRecipeStep{old}
+	if err := ValidateDraft("example", "Example", recipe); err == nil {
+		t.Fatal("retired tool accepted in new authoring")
+	}
+	if _, err := RecipeDigest("Example", recipe); err != nil {
+		t.Fatal("historical recipe digest unavailable:", err)
+	}
+}
+
+func TestCurlUsesTypedBoundedParametersInBothPhases(t *testing.T) {
+	step := PipelineRecipeStep{Id: "notify", ToolId: Curl, Phase: PrePlan, Parameters: map[string]any{
+		"url": "https://notify.example/path", "timeout_seconds": 3, "query": map[string]string{"deployment": "/deployment/id"},
+	}}
+	recipe := PipelineRecipe{Strategy: Apply, Steps: []PipelineRecipeStep{step}}
+	for _, phase := range []PipelineRecipeStepPhase{PrePlan, PostApply} {
+		recipe.Steps[0].Phase = phase
+		if err := ValidateDraft("example", "Example", recipe); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, parameters := range []map[string]any{
+		{"url": "file:///etc/hosts", "timeout_seconds": 1},
+		{"url": "https://notify.example", "timeout_seconds": 0},
+		{"url": "https://notify.example", "timeout_seconds": 1, "send_context": true},
+		{"url": "https://notify.example", "timeout_seconds": 1, "headers": map[string]string{}},
+	} {
+		recipe.Steps[0].Parameters = parameters
+		if ValidateDraft("example", "Example", recipe) == nil {
+			t.Fatalf("invalid curl parameters accepted: %+v", parameters)
+		}
+	}
+}
