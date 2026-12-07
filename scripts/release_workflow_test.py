@@ -120,13 +120,15 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn("INVENTORY_SHA: ${{ needs.qualified-artifact.outputs.inventory_sha }}", job)
             gates = ("server-publication.py artifact", "uses: actions/download-artifact@",
                      "server-publication.py check", "server-publication.py verify", "gh release create",
-                     "check-server-artifact.sh", 'cmp "$RUNNER_TEMP/server-evidence/platforms.json"',
-                     "oras cp --no-tty --from-oci-layout", "authenticate-server-artifact.sh", "gh release edit")
+                     "check-server-artifact.sh", 'cmp "$RUNNER_TEMP/server-handoff/server-evidence/platforms.json"',
+                     "server-publication.py publish", "authenticate-server-artifact.sh", "gh release edit")
             for earlier, later in zip(gates, gates[1:]):
                 self.assertLess(job.index(earlier), job.index(later), name)
-            self.assertIn('test "$(oras resolve "$IMAGE_TAG")" = "$IMAGE_DIGEST"', job)
-            self.assertIn('python3 scripts/release_content.py oci-reference "$RUNNER_TEMP/server-layout" "$IMAGE_DIGEST"', job)
-            self.assertIn('"$RUNNER_TEMP/server-layout:$OCI_REFERENCE" "$IMAGE_TAG"', job)
+            self.assertNotIn("oras cp --no-tty --from-oci-layout", job)
+            self.assertNotIn('mv "$RUNNER_TEMP/server-handoff/server-evidence"', job)
+            self.assertIn('"$RUNNER_TEMP/server-handoff" "$INVENTORY_SHA"', job)
+            self.assertEqual(job.count("INVENTORY_SHA: ${{ needs.qualified-artifact.outputs.inventory_sha }}"), 2)
+            self.assertNotIn("continue-on-error:", job)
         self.assertNotIn("gh release create", producer)
         self.assertNotIn("environment:", jobs["stable-version"])
         self.assertNotIn("gh release create", jobs["stable-version"])
