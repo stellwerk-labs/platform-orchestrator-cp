@@ -118,7 +118,7 @@ func installPlugin(t *testing.T, db model.Databaser, item plugins.Installation) 
 		sum := sha256.Sum256(raw)
 		digest = hex.EncodeToString(sum[:])
 	}
-	pkg, err := steps.manager.PushPackage(ctx, steps.command("Register the fixture package"), digest, raw)
+	pkg, err := steps.manager.PushPackage(ctx, steps.command("Register the fixture package"), digest, raw, nil)
 	require.NoError(t, err)
 	steps.revision = pkg.Revision
 	uiOrigin := ""

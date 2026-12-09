@@ -76,6 +76,26 @@ Origins require HTTPS unless the operator explicitly selects
 `PLUGIN_DEVELOPMENT_HTTP=true`. Backend addresses are not returned by discovery.
 The Console must independently reject a UI origin equal to the host origin.
 
+`PLUGIN_CA_FILE` names the operator's plugin CA bundle, one or more PEM
+certificates. Once it is set and the plugin host is enabled, Core verifies
+plugin backends against this bundle alone, not against the platform's trust
+roots: status reads, operation calls and maintenance reads. Issue the
+certificate of every plugin backend from a CA in the bundle, and use a CA that
+issues only for plugin backends (see
+[adr-plugin-package-trust.md](adr-plugin-package-trust.md)). Leave
+`PLUGIN_CA_FILE` unset or empty to verify plugin backends against the platform
+roots. A file that is named but empty, unreadable or without a certificate
+stops Core at startup. With the plugin host off, Core reads no plugin CA and
+the maintenance status reads plugin backends with the platform roots. Core's
+plugin calls to the Data Plane use the platform roots, like every other call to
+the Data Plane.
+
+Core reads the bundle once at startup. To rotate the plugin CA, add the new CA
+to the bundle and restart Core, reissue the backend certificates from it, then
+remove the old CA and restart Core again. A proxy from `HTTPS_PROXY` that Core
+reaches over HTTPS, or one that inspects TLS, is verified against the bundle
+too; exclude plugin backends from it with `NO_PROXY`.
+
 Availability states are derived from the installation, its organization
 enablement and the signed licence; they are never set by hand and are **not**
 commercial entitlement verification by themselves. No enablement is

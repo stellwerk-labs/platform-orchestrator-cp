@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"go.uber.org/zap"
@@ -43,6 +44,28 @@ func runEvery(ctx context.Context, interval, timeout time.Duration, logger *zap.
 			return
 		case <-ticker.C:
 		}
+	}
+}
+
+// installationMaintenanceMirror logs when mirroring the Data Plane's
+// installation settings starts failing and when it recovers, not on every
+// poll: during an upgrade with mixed versions the Data Plane may not serve
+// them for a while. The mirror keeps its last state meanwhile.
+func installationMaintenanceMirror(logger *zap.Logger, reconcile func(context.Context) error) func(context.Context) error {
+	failing := false
+	return func(ctx context.Context) error {
+		err := reconcile(ctx)
+		// runEvery cancels a run's context only at shutdown.
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return nil
+		}
+		if err != nil && !failing {
+			logger.Error("Installation maintenance mirror failed; retrying until the Data Plane answers", zap.Error(err))
+		} else if err == nil && failing {
+			logger.Info("Installation maintenance mirror recovered")
+		}
+		failing = err != nil
+		return nil
 	}
 }
 

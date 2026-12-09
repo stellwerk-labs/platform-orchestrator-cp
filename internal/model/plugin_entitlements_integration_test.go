@@ -3,6 +3,7 @@
 package model
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -16,8 +17,10 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 	"github.com/google/uuid"
+	"github.com/pressly/goose/v3"
 	"github.com/stellwerk-labs/platform-orchestrator-cp/internal/entitlements"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 )
 
 type entitlementFixture struct {
@@ -29,7 +32,11 @@ type entitlementFixture struct {
 
 func newEntitlementFixture(t *testing.T) entitlementFixture {
 	t.Helper()
-	db := externalOperationDatabase(t)
+	return newEntitlementFixtureOn(t, externalOperationDatabase(t))
+}
+
+func newEntitlementFixtureOn(t *testing.T, db Databaser) entitlementFixture {
+	t.Helper()
 	org, err := db.CreateOrg(t.Context(), nil, &Org{Id: "entitlement-" + uuid.NewString(), CreatedAt: time.Now(), CreatedBy: uuid.New(), Source: OrgSourceInternal, Plan: OrgPlanCustom})
 	require.NoError(t, err)
 	public, private, err := ed25519.GenerateKey(rand.Reader)
@@ -37,6 +44,16 @@ func newEntitlementFixture(t *testing.T) entitlementFixture {
 	binding := entitlements.Binding{PluginID: "dev.example.native-plugin", InstallationID: uuid.New(), OrganizationID: org.Uuid, DeclaredFeatures: []string{"feature-a", "feature-b"}}
 	trust := entitlements.TrustStore{Class: entitlements.Development, Issuers: []entitlements.Issuer{{ID: "development.example", PluginIDs: []string{binding.PluginID}, Keys: []entitlements.Key{{ID: []byte("development-key"), PublicKey: public, Purposes: []entitlements.Purpose{entitlements.GrantPurpose, entitlements.RevocationPurpose}}}}}}
 	return entitlementFixture{db: db, private: private, trust: trust, binding: binding}
+}
+
+// forPlugin is the fixture of another plugin whose trust pins the same issuer
+// ID and key, on the same installation and organization.
+func (f entitlementFixture) forPlugin(plugin string) entitlementFixture {
+	f.binding.PluginID = plugin
+	issuer := f.trust.Issuers[0]
+	issuer.PluginIDs = []string{plugin}
+	f.trust.Issuers = []entitlements.Issuer{issuer}
+	return f
 }
 
 func (f entitlementFixture) sign(t *testing.T, claims map[uint64]any) []byte {
@@ -69,7 +86,7 @@ func (f entitlementFixture) revocations(t *testing.T, sequence uint64, ids ...uu
 		encoded[i] = id[:]
 	}
 	claims := map[uint64]any{1: uint64(1), 2: "revocations", 3: "development.example", 4: sequence, 5: uint64(100), 6: encoded, 7: "development"}
-	snapshot, err := entitlements.VerifyRevocations(f.sign(t, claims), f.trust, entitlements.Development, time.Unix(100, 0))
+	snapshot, err := entitlements.VerifyRevocations(f.sign(t, claims), f.trust, entitlements.Development, f.binding.PluginID, time.Unix(100, 0))
 	require.NoError(t, err)
 	return snapshot
 }
@@ -178,7 +195,7 @@ func TestPluginEntitlementRevocationAndForwardSerialize(t *testing.T) {
 	snapshot := f.revocations(t, 1, grant.IssuanceID)
 	finished := make(chan error, 1)
 	go func() {
-		_, importErr := ImportPluginEntitlementRevocations(context.Background(), f.db, nil, snapshot, "internal_system", source)
+		_, importErr := ImportPluginEntitlementRevocations(context.Background(), f.db, nil, f.binding.PluginID, snapshot, "internal_system", source)
 		finished <- importErr
 	}()
 	select {
@@ -193,18 +210,18 @@ func TestPluginEntitlementRevocationAndForwardSerialize(t *testing.T) {
 	require.False(t, revoked.Forward)
 	require.True(t, revoked.Safety)
 	require.Greater(t, revoked.Revision, forward.Revision)
-	imported, err := ImportPluginEntitlementRevocations(t.Context(), f.db, nil, snapshot, "internal_system", source)
+	imported, err := ImportPluginEntitlementRevocations(t.Context(), f.db, nil, f.binding.PluginID, snapshot, "internal_system", source)
 	require.NoError(t, err)
 	require.False(t, imported)
 	changed := f.revocations(t, 1)
-	_, err = ImportPluginEntitlementRevocations(t.Context(), f.db, nil, changed, "internal_system", source)
+	_, err = ImportPluginEntitlementRevocations(t.Context(), f.db, nil, f.binding.PluginID, changed, "internal_system", source)
 	require.ErrorContains(t, err, "changed")
 	missing := f.revocations(t, 2)
-	_, err = ImportPluginEntitlementRevocations(t.Context(), f.db, nil, missing, "internal_system", source)
+	_, err = ImportPluginEntitlementRevocations(t.Context(), f.db, nil, f.binding.PluginID, missing, "internal_system", source)
 	require.ErrorContains(t, err, "include all")
-	_, err = ImportPluginEntitlementRevocations(t.Context(), f.db, nil, f.revocations(t, 2, grant.IssuanceID), "internal_system", source)
+	_, err = ImportPluginEntitlementRevocations(t.Context(), f.db, nil, f.binding.PluginID, f.revocations(t, 2, grant.IssuanceID), "internal_system", source)
 	require.NoError(t, err)
-	_, err = ImportPluginEntitlementRevocations(t.Context(), f.db, nil, snapshot, "internal_system", source)
+	_, err = ImportPluginEntitlementRevocations(t.Context(), f.db, nil, f.binding.PluginID, snapshot, "internal_system", source)
 	require.ErrorContains(t, err, "stale")
 	renewal := f.grant(t, uuid.New(), 2, 100, 400, 450, []string{"feature-a"})
 	_, err = ImportPluginEntitlementGrant(t.Context(), f.db, nil, renewal, "internal_system", source)
@@ -374,7 +391,7 @@ func TestAnInstallationWideGrantCoversEveryOrganizationWithoutAGrantOfItsOwn(t *
 	// Revoking the installation-wide grant revokes it for every
 	// organization it covers, and only those. The revocation advances the
 	// binding's revision like every change of its decision.
-	_, err = ImportPluginEntitlementRevocations(ctx, f.db, nil, f.revocations(t, 1, renewal.IssuanceID), "internal_system", source)
+	_, err = ImportPluginEntitlementRevocations(ctx, f.db, nil, f.binding.PluginID, f.revocations(t, 1, renewal.IssuanceID), "internal_system", source)
 	require.NoError(t, err)
 	revoked := f.decideFor(t, later.Uuid, 300, "feature-a", false)
 	require.Equal(t, "revoked", revoked.State)
@@ -464,4 +481,105 @@ func TestPluginEntitlementOutboxFailureRollsBackImport(t *testing.T) {
 		require.NoError(t, f.db.(*databaser).DB.QueryRowContext(t.Context(), `SELECT count(*) FROM `+table).Scan(&count))
 		require.Zero(t, count)
 	}
+}
+
+// A snapshot imported for one plugin never revokes another plugin's grant,
+// although both plugins trust the issuer ID it names.
+func TestRevocationsOfOnePluginLeaveAnotherPluginsGrant(t *testing.T) {
+	ours := newEntitlementFixture(t)
+	partner := ours.forPlugin("dev.example.partner")
+	source := sha256.Sum256([]byte("operator-file"))
+	grant := ours.grant(t, uuid.New(), 1, 100, 400, 450, []string{"feature-a"})
+	_, err := ImportPluginEntitlementGrant(t.Context(), ours.db, nil, grant, "internal_system", source)
+	require.NoError(t, err)
+	imported, err := ImportPluginEntitlementRevocations(t.Context(), ours.db, nil, partner.binding.PluginID, partner.revocations(t, 1, grant.IssuanceID), "internal_system", source)
+	require.NoError(t, err)
+	require.True(t, imported)
+
+	require.Equal(t, "valid", ours.decide(t, 150, "feature-a", false).State)
+	tx, err := ours.db.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	statuses, err := PluginEntitlementGrantStatuses(t.Context(), tx, ours.binding.InstallationID, ours.binding.PluginID, time.Unix(150, 0), func(raw []byte, binding entitlements.Binding, now time.Time) (entitlements.Grant, error) {
+		binding.DeclaredFeatures = ours.binding.DeclaredFeatures
+		return entitlements.VerifyGrant(raw, ours.trust, entitlements.Development, binding, now)
+	})
+	require.NoError(t, err)
+	require.Len(t, statuses, 1)
+	for _, status := range statuses {
+		require.Equal(t, "valid", status.State, "the operator read agrees with the decision")
+	}
+}
+
+// Sequence and completeness of revocation snapshots are checked per plugin:
+// another plugin's snapshot of the same issuer ID, at a higher sequence and
+// with other issuances, neither makes this plugin's snapshot stale nor
+// incomplete.
+func TestRevocationSequencesArePerPlugin(t *testing.T) {
+	ours := newEntitlementFixture(t)
+	partner := ours.forPlugin("dev.example.partner")
+	source := sha256.Sum256([]byte("operator-file"))
+	grant := ours.grant(t, uuid.New(), 1, 100, 400, 450, []string{"feature-a"})
+	_, err := ImportPluginEntitlementGrant(t.Context(), ours.db, nil, grant, "internal_system", source)
+	require.NoError(t, err)
+	_, err = ImportPluginEntitlementRevocations(t.Context(), ours.db, nil, partner.binding.PluginID, partner.revocations(t, 9, uuid.New()), "internal_system", source)
+	require.NoError(t, err)
+
+	imported, err := ImportPluginEntitlementRevocations(t.Context(), ours.db, nil, ours.binding.PluginID, ours.revocations(t, 2, grant.IssuanceID), "internal_system", source)
+	require.NoError(t, err)
+	require.True(t, imported)
+	require.Equal(t, "revoked", ours.decide(t, 150, "feature-a", false).State)
+}
+
+// Revocations imported before Core kept them per plugin were verified against
+// the operator's trust file and applied to every plugin. Migrated rows keep
+// revoking every plugin's grants, but they do not bind a plugin's own
+// snapshots: a partner plugin that only shares the issuer ID imports its
+// first snapshot whatever the migrated sequence and issuances. Once a plugin
+// has a snapshot of its own the migration cannot be undone.
+func TestMigratedRevocationsKeepApplyingToEveryPlugin(t *testing.T) {
+	ctx := t.Context()
+	dsn := isolatedSchema(t)
+	db, err := NewDatabaser(ctx, zap.NewNop(), dsn, WithExtensionResourceJournal())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	ours := newEntitlementFixtureOn(t, db)
+	partner := ours.forPlugin("dev.example.partner")
+	source := sha256.Sum256([]byte("operator-file"))
+	revoked := []uuid.UUID{}
+	for _, f := range []entitlementFixture{ours, partner} {
+		grant := f.grant(t, uuid.New(), 1, 100, 400, 450, []string{"feature-a"})
+		_, err = ImportPluginEntitlementGrant(ctx, db, nil, grant, "internal_system", source)
+		require.NoError(t, err)
+		revoked = append(revoked, grant.IssuanceID)
+	}
+	slices.SortFunc(revoked, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+	legacy := ours.revocations(t, 3, revoked...)
+
+	sqlDB := schemaConnection(t, dsn)
+	require.NoError(t, goose.DownToContext(ctx, sqlDB, "migrations", 66))
+	_, err = sqlDB.ExecContext(ctx, `INSERT INTO plugin_entitlement_revocation_snapshots(issuer,revocation_sequence,cose,digest,key_id,issued_at,trust_class,importer,source_digest) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+		legacy.Issuer, legacy.Sequence, legacy.Envelope, legacy.Digest[:], legacy.KeyID, time.Unix(legacy.IssuedAt, 0).UTC(), legacy.TrustClass, "internal_system", source[:])
+	require.NoError(t, err)
+	for _, id := range revoked {
+		_, err = sqlDB.ExecContext(ctx, `INSERT INTO plugin_entitlement_revocations(issuer,issuance_id,first_snapshot_sequence,revoked_at) VALUES($1,$2,$3,$4)`,
+			legacy.Issuer, id, legacy.Sequence, time.Unix(legacy.IssuedAt, 0).UTC())
+		require.NoError(t, err)
+	}
+	require.NoError(t, goose.UpContext(ctx, sqlDB, "migrations"))
+	for _, f := range []entitlementFixture{ours, partner} {
+		require.Equal(t, "revoked", f.decide(t, 150, "feature-a", false).State, f.binding.PluginID)
+	}
+
+	imported, err := ImportPluginEntitlementRevocations(ctx, db, nil, partner.binding.PluginID, partner.revocations(t, 1, uuid.New()), "internal_system", source)
+	require.NoError(t, err, "a lower sequence than the migrated snapshot")
+	require.True(t, imported)
+	imported, err = ImportPluginEntitlementRevocations(ctx, db, nil, ours.binding.PluginID, ours.revocations(t, 5, uuid.New()), "internal_system", source)
+	require.NoError(t, err, "without the migrated issuances")
+	require.True(t, imported)
+	for _, f := range []entitlementFixture{ours, partner} {
+		require.Equal(t, "revoked", f.decide(t, 150, "feature-a", false).State, f.binding.PluginID)
+	}
+
+	require.ErrorContains(t, exerciseSQLMigrationDown(t, db, 67, false), "cannot downgrade while per-plugin revocation snapshots exist")
 }

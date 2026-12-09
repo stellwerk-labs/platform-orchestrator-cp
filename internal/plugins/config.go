@@ -10,6 +10,23 @@ import (
 	"path/filepath"
 )
 
+// LoadPluginCA reads the operator's plugin CA bundle. No file means no plugin
+// CA. A file that is named must hold the bundle: read as "no plugin CA", an
+// empty file would quietly drop the plugin CA an operator configured.
+func LoadPluginCA(file string) ([]byte, error) {
+	if file == "" {
+		return nil, nil
+	}
+	bundle, err := os.ReadFile(file) // #nosec G304 -- operator-configured path; may be a Secret-volume symlink.
+	if err != nil {
+		return nil, fmt.Errorf("read plugin CA bundle: %w", err)
+	}
+	if len(bundle) == 0 {
+		return nil, fmt.Errorf("plugin CA bundle %s is empty; leave PLUGIN_CA_FILE unset to configure no plugin CA", file)
+	}
+	return bundle, nil
+}
+
 // LoadSigningKey reads the operator-owned plugin context signing key. The
 // private key is never part of discovery, manifests, logs or the plugin
 // process environment.

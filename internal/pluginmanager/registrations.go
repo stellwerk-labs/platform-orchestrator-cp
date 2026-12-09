@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/stellwerk-labs/platform-orchestrator-cp/internal/model"
+	"github.com/stellwerk-labs/platform-orchestrator-cp/internal/pluginentitlements"
 	"github.com/stellwerk-labs/platform-orchestrator-cp/internal/plugins"
 )
 
@@ -72,6 +73,9 @@ func servedInstallation(served model.PluginSnapshotInstallation) (plugins.Instal
 		return plugins.Installation{}, err
 	}
 	item := view(served.Installation, manifest)
+	if item.LicenceTrust, err = pluginentitlements.ProvenTrust(served.Installation, served.Package); err != nil {
+		return plugins.Installation{}, err
+	}
 	for _, registration := range served.Registrations {
 		if err := applyRegistration(&item, registration); err != nil {
 			return plugins.Installation{}, fmt.Errorf("registration %s %s: %w", registration.Kind, registration.Key, err)

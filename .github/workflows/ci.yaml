@@ -323,8 +323,7 @@ jobs:
           python3 scripts/server-publication.py check "$RUNNER_TEMP/server-handoff" "$INVENTORY_SHA"
           mkdir "$RUNNER_TEMP/server-layout"
           tar -xf "$RUNNER_TEMP/server-handoff/server-image.tar" -C "$RUNNER_TEMP/server-layout"
-          mv "$RUNNER_TEMP/server-handoff/server-evidence" "$RUNNER_TEMP/server-evidence"
-          python3 scripts/server-publication.py verify "$RUNNER_TEMP/server-layout" "$RUNNER_TEMP/server-evidence"
+          python3 scripts/server-publication.py verify "$RUNNER_TEMP/server-layout" "$RUNNER_TEMP/server-handoff/server-evidence"
 
       - name: Revalidate candidate and refuse an existing image tag
         env:
@@ -369,16 +368,16 @@ jobs:
 
       - name: Publish only the inspected OCI layout without changing attestations
         env:
+          INVENTORY_SHA: ${{ needs.qualified-artifact.outputs.inventory_sha }}
           IMAGE_DIGEST: ${{ needs.qualified-artifact.outputs.image_digest }}
           IMAGE_TAG: ghcr.io/stellwerk-labs/platform-orchestrator-cp:${{ inputs.candidate_tag }}
         run: |
           set -euo pipefail
           bash scripts/check-server-artifact.sh "$RUNNER_TEMP/server-layout" "$RUNNER_TEMP/server-publication-inspection" \
-            "$(jq -er '.payloads | keys | join(",")' "$RUNNER_TEMP/server-evidence/platforms.json")"
-          cmp "$RUNNER_TEMP/server-evidence/platforms.json" "$RUNNER_TEMP/server-publication-inspection/report.json"
-          OCI_REFERENCE="$(python3 scripts/release_content.py oci-reference "$RUNNER_TEMP/server-layout" "$IMAGE_DIGEST")"
-          oras cp --no-tty --from-oci-layout "$RUNNER_TEMP/server-layout:$OCI_REFERENCE" "$IMAGE_TAG"
-          test "$(oras resolve "$IMAGE_TAG")" = "$IMAGE_DIGEST"
+            "$(jq -er '.payloads | keys | join(",")' "$RUNNER_TEMP/server-handoff/server-evidence/platforms.json")"
+          cmp "$RUNNER_TEMP/server-handoff/server-evidence/platforms.json" "$RUNNER_TEMP/server-publication-inspection/report.json"
+          python3 scripts/server-publication.py publish "$RUNNER_TEMP/server-layout" \
+            "$RUNNER_TEMP/server-handoff" "$INVENTORY_SHA"
 
       - name: Authenticate exact index, platforms, provenance and SBOMs
         env:
@@ -387,7 +386,7 @@ jobs:
           RELEASE_VERSION: ${{ inputs.candidate_tag }}
           RELEASE_KIND: release
           IMAGE_TAG: ghcr.io/stellwerk-labs/platform-orchestrator-cp:${{ inputs.candidate_tag }}
-        run: timeout -k 5s 300s bash scripts/authenticate-server-artifact.sh "$RUNNER_TEMP/server-layout" "$RUNNER_TEMP/server-evidence" "$RUNNER_TEMP/server-verification"
+        run: timeout -k 5s 300s bash scripts/authenticate-server-artifact.sh "$RUNNER_TEMP/server-layout" "$RUNNER_TEMP/server-handoff/server-evidence" "$RUNNER_TEMP/server-verification"
 
       - name: Retain scanned cryptographic and anonymous verification evidence
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -427,6 +426,9 @@ jobs:
           python3 scripts/server-publication_test.py
           python3 scripts/release_workflow_test.py
           python3 scripts/release-verification_test.py
+
+      - name: Verify captured Module routing boundaries
+        run: python3 scripts/score_routes_test.py
 
       - name: Checkout the exact semantic-release action
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -547,7 +549,7 @@ jobs:
     needs: [candidate-preflight, verification-preflight]
     if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || (!inputs.tests_only && needs.candidate-preflight.result == 'success') || (inputs.tests_only && needs.verification-preflight.result == 'success')) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       IAM_IMAGE: ${{ vars.CORE_IAM_INTEGRATION_IMAGE }}
       DP_IMAGE: ${{ vars.CORE_DP_INTEGRATION_IMAGE }}
@@ -692,8 +694,7 @@ jobs:
           python3 scripts/server-publication.py check "$RUNNER_TEMP/server-handoff" "$INVENTORY_SHA"
           mkdir "$RUNNER_TEMP/server-layout"
           tar -xf "$RUNNER_TEMP/server-handoff/server-image.tar" -C "$RUNNER_TEMP/server-layout"
-          mv "$RUNNER_TEMP/server-handoff/server-evidence" "$RUNNER_TEMP/server-evidence"
-          python3 scripts/server-publication.py verify "$RUNNER_TEMP/server-layout" "$RUNNER_TEMP/server-evidence"
+          python3 scripts/server-publication.py verify "$RUNNER_TEMP/server-layout" "$RUNNER_TEMP/server-handoff/server-evidence"
 
       - name: Validate stable source, notes, and unused destinations
         env:
@@ -735,16 +736,16 @@ jobs:
 
       - name: Publish only the inspected OCI layout without changing attestations
         env:
+          INVENTORY_SHA: ${{ needs.qualified-artifact.outputs.inventory_sha }}
           IMAGE_DIGEST: ${{ needs.qualified-artifact.outputs.image_digest }}
           IMAGE_TAG: ghcr.io/stellwerk-labs/platform-orchestrator-cp:${{ needs.stable-version.outputs.version }}
         run: |
           set -euo pipefail
           bash scripts/check-server-artifact.sh "$RUNNER_TEMP/server-layout" "$RUNNER_TEMP/server-publication-inspection" \
-            "$(jq -er '.payloads | keys | join(",")' "$RUNNER_TEMP/server-evidence/platforms.json")"
-          cmp "$RUNNER_TEMP/server-evidence/platforms.json" "$RUNNER_TEMP/server-publication-inspection/report.json"
-          OCI_REFERENCE="$(python3 scripts/release_content.py oci-reference "$RUNNER_TEMP/server-layout" "$IMAGE_DIGEST")"
-          oras cp --no-tty --from-oci-layout "$RUNNER_TEMP/server-layout:$OCI_REFERENCE" "$IMAGE_TAG"
-          test "$(oras resolve "$IMAGE_TAG")" = "$IMAGE_DIGEST"
+            "$(jq -er '.payloads | keys | join(",")' "$RUNNER_TEMP/server-handoff/server-evidence/platforms.json")"
+          cmp "$RUNNER_TEMP/server-handoff/server-evidence/platforms.json" "$RUNNER_TEMP/server-publication-inspection/report.json"
+          python3 scripts/server-publication.py publish "$RUNNER_TEMP/server-layout" \
+            "$RUNNER_TEMP/server-handoff" "$INVENTORY_SHA"
 
       - name: Authenticate exact index, platforms, provenance and SBOMs
         env:
@@ -753,7 +754,7 @@ jobs:
           RELEASE_VERSION: ${{ needs.stable-version.outputs.version }}
           RELEASE_KIND: release
           IMAGE_TAG: ghcr.io/stellwerk-labs/platform-orchestrator-cp:${{ needs.stable-version.outputs.version }}
-        run: timeout -k 5s 300s bash scripts/authenticate-server-artifact.sh "$RUNNER_TEMP/server-layout" "$RUNNER_TEMP/server-evidence" "$RUNNER_TEMP/server-verification"
+        run: timeout -k 5s 300s bash scripts/authenticate-server-artifact.sh "$RUNNER_TEMP/server-layout" "$RUNNER_TEMP/server-handoff/server-evidence" "$RUNNER_TEMP/server-verification"
 
       - name: Retain scanned cryptographic and anonymous verification evidence
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7

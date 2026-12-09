@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { text } from 'node:stream/consumers';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import load from '@commitlint/load';
@@ -36,7 +36,7 @@ export async function lintCommits(commits) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const results = await lintCommits(parseCommits(readFileSync(0, 'utf8')));
+    const results = await lintCommits(parseCommits(await text(process.stdin)));
     const report = format({ results: results.map(({ result }) => result) }, { color: false });
     if (report) console.log(report);
     const failures = results.filter(({ result }) => !result.valid);

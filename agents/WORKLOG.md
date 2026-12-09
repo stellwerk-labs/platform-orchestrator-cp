@@ -170,3 +170,189 @@ remain separate Root-controlled gates. No public mutation by this agent.
 ## 2026-11-13: Managed deployment logs, pending commit
 
 Split material authorization by logs/outputs, refreshed OpenAPI descriptions and embedded schema, and exercised both kinds through existing HTTP boundary coverage, including denied plugin identities and organization fallback. See DECISIONS.md for defaults and deployment ordering.
+
+## Native pipeline source export
+
+Prepared the Native pipeline application source export. Public artifact publication and hosted qualification are separate release steps.
+
+## 2026-11-25: Pipeline RC documentation
+
+Prepared customer-facing RC availability and deployment-default guidance without
+runtime, schema, dependency or version changes. Focused documentation checks cover
+text, links, file hashes and applicable generator templates; the full functional
+suite was not rerun because the qualified application code is unchanged.
+See DECISIONS.md and LEARNINGS.md for scope and documentation maintenance guidance.
+
+## 2026-11-25: HTTP integration security and identity contracts
+
+Aligned 3 HTTP integration test files with the existing validation-privacy and
+Runner-identity contracts. Invalid request fixtures and status assertions remain;
+schema failures require exact safe JSON, and create/read/list/update projections
+retain checked nonzero server UUIDs. No runtime, schema, dependency or workflow
+change. Focused verification and normal hosted qualification remain distinct.
+See DECISIONS.md and LEARNINGS.md for the test-maintenance rule.
+
+### PostgreSQL package execution budget
+
+The 3 focused HTTP groups passed all 106 checks. The complete integration-tag
+API package passed 267 top-level tests with its 2 existing optional-peer skips;
+execution completed in 271.732 seconds. Applied only the reviewed package and
+CI budget literals after the isolated fixture was removed. No product, schema,
+handler or dependency change; normal hosted release qualification still applies.
+
+
+## 2026-11-25: Forward pipeline release candidate
+
+Prepared the rc2 README entry and release note after the reviewed, signed test-only correction. The earlier rc1 note and product runtime remain unchanged. Normal hosted qualification and original-public artifact verification are required before the candidate is installable.
+
+## 2026-12-01: Environment custody hand-over (Control Plane)
+
+- Schema 66 `environment_custody_handoffs` and `HandOverEnvironmentCustody`: one
+  locked transaction checks every precondition, advances the admission epoch,
+  stores the record and makes the Environment Native-first on the target.
+- Custody, admission history and plugin history checks start at the record;
+  without one they decide exactly as before.
+- `PUT /orgs/{orgId}/environment-custody-handoffs/{handoffId}` for the Data
+  Plane's admission identity, with dry run and replay; `docs/environment-custody-handoff.md`.
+- The retirement switch of the design does not exist; not built.
+- Validated against a disposable PostgreSQL (and Vault for the Runner test):
+  model and api integration packages, unit tests, lint, `make generate`.
+See DECISIONS.md and LEARNINGS.md.
+
+## 2026-12-02: Custody hand-over review follow-ups (Control Plane)
+
+- A test keeps a real admission inside the Environment lock while the hand-over waits and requires `environment_busy` once it commits; it fails if the busy check runs before the lock, which the earlier lock test did not catch.
+- `Runner.StateStorageDigest` replaces four copies of marshal, digest and type check; decisions unchanged.
+- Validated against a disposable PostgreSQL and Vault: the touched model and api integration tests, unit tests and the CI-pinned lint (v2.14.0). See LEARNINGS.md.
+
+## 2026-12-02: Licence trust per plugin ID (Control Plane)
+
+- `refactor(entitlements)`: bundle candidates and decision verifiers carry a
+  trust per plugin, still always the operator file.
+- Schema 67 keeps revocation snapshots and revocations per plugin; migrated
+  rows keep the empty plugin ID and apply to every plugin. Imports verify each
+  snapshot against every non-purged plugin's trust.
+- Schema 68 stores `plugin_packages.plugin_manifest`, digest-bound. `POST
+  /plugin-packages` takes `plugin_manifest`, refuses it with
+  `plugin_package_manifest_invalid`, and attaches it on a re-push.
+- Licences verify against the served package's trust when it brings one,
+  otherwise the file; the installation read shows `entitlement.trust_source`.
+- `docs/plugin-entitlements.md`, both plugin ADRs.
+- After review: a package's trust counts only while its installation is
+  active or disabled, and a grant reusing an issuance ID its issuer already
+  used is skipped with a diagnostic instead of failing the import.
+- Second review round: revocation snapshots verify only for a plugin their
+  issuer is trusted for, and migrated rows no longer bind a plugin's own
+  snapshots (the partner freeze); a stored trust that no longer parses
+  degrades only its plugin; one name per manifest; later packages of a plugin
+  with a plugin manifest need one; plugin manifest bytes are write-only with
+  `has_plugin_manifest` and size limits before decoding; downgrade guards
+  lock first; tests for the rules no test pinned; ADR on the limits of the
+  activation proof.
+- Validated against a disposable PostgreSQL (and Vault for the Runner test):
+  model, api (in two halves), pluginmanager and plugin-entitlement-dev
+  integration packages, all unit tests, lint, vet, `make generate` without
+  drift. Every new test was checked to fail with its rule removed.
+See DECISIONS.md and LEARNINGS.md.
+
+## 2026-12-02: Job Runner retirement (Control Plane)
+
+Design: `claude/ABLOESUNG-ENTWURF-2026-12-02.md`, section 3 "CP". See
+DECISIONS.md and LEARNINGS.md of the same date.
+
+- `refresh_runner` decides in one switch (`environmentRunner`): Native-first,
+  job Runner, hand-over required (409 with `octl environments hand-over-runner`)
+  and adoption, where an Environment that never had a Runner becomes
+  Native-first on its native agent with known-empty state, refused when Core
+  holds an admission not sealed absent or a dispatch settled with an effect.
+- The hand-over accepts `delete_failed`.
+- Schema 69 mirrors `job_runners_retired` from the Data Plane; the mirror loop
+  runs without the plugin host; the plugin maintenance report names its own
+  fields.
+- With the mirror set, registering a non-native Runner and assigning a job
+  Runner answer 409 `job_runner_retired`.
+- `GET /platform-settings/job-runners` previews the job Runners and the
+  Environments that are not Native-first, per organization.
+- A fresh clean-code review led to the flat switch, the explicit adoption
+  check (without its "any dispatch" variant), one retirement file, and a
+  Runner-less Environment in the refusal test.
+- Every new test was made to fail by breaking its production line once.
+- Validated: `make generate` without drift, `make test-unit`, golangci-lint
+  v2.14.0, `go vet`, the model and api integration packages against a
+  disposable PostgreSQL and Vault, and `make test-integration-postgres`.
+- Not built here: the Data Plane setting, refusal and e2e test, the CLI, the
+  Console and the chart routes.
+
+## 2026-12-02: Job Runner retirement review fixes (Control Plane)
+
+Review: `claude/ABLOESUNG-REVIEW-2026-12-02.md`. See DECISIONS.md and
+LEARNINGS.md of the same date.
+
+- D1: `refresh_runner` refuses a job Runner after the switch only for an
+  Environment without a Runner, so `current_runner_differs` keeps its way out;
+  an Environment on the agent without a hand-over gets a refusal that names
+  the hand-over and that way out. The guide documents the remedy.
+- D4: the mirror takes the one-way retirement at an unchanged revision, so
+  plugins' maintenance reads no longer answer 503 after a schema round trip or
+  a mixed-version upgrade.
+- R1: a retired job Runner's state storage configuration cannot change.
+- `AdoptNativeRunner` refuses an Environment that has a Runner by itself.
+- Tests for the ambiguous job and Native rules of a Runner-less Environment
+  and for adoption with an unsettled admission; upgrade notes in the guide.
+- D2: merge licence trust (migrations 67, 68) before this branch; reset every
+  database that applied 69 without them. No code change.
+- Not in scope here: D3 and D5 (Data Plane), R2, R4 to R7.
+- Each new test failed once against a compiling mutation of its line.
+- Validated: `make generate` without drift, `make test-unit`, golangci-lint
+  v2.14.0, `go vet`, and `make test-integration-postgres`.
+
+## 2026-12-03: Plugin backends trust only the plugin CA (Control Plane)
+
+Branch `fix/plugin-ca-exclusive-trust-20261203` from `9bc51dd`. See
+DECISIONS.md and LEARNINGS.md of the same date.
+
+- `4157434` the Data Plane port gets its own client on the platform roots.
+- `894c884` refactor: `PluginBackendRoots`, `NewVerifiedHTTPClient`,
+  `LoadPluginCA`; main loads the platform roots once.
+- `577322e` an empty plugin CA file stops Core.
+- `a1fb0fd` a configured plugin CA is the only trust for plugin backends.
+- `f031aaf`, `e328663` ADRs, operator paragraph, 4.2.0-rc.3 notes.
+- `8bd9484`, `58c758a` gosec note and comments after review.
+- Mutations, each failed its test and was restored: empty-file check
+  removed; old pool (platform roots plus CA); CA merged into the real system
+  pool; no CA yields an empty pool; `InsecureSkipVerify`; old pool with the
+  `Equal` assertion removed (the handshake alone catches it); only the first
+  certificate of the bundle.
+- Validated: `make generate` without drift, `go mod tidy`, `go vet` (also
+  `-tags integration`), `make test-unit` (913 tests, 1 skipped, plus shared),
+  golangci-lint v2.14.0 at HEAD, `make release-checks`.
+- Not run: both integration tiers. The compose stack leaves
+  `PLUGIN_HOST_ENABLED` off and the package integration tests inject their
+  own transports, so neither runs this code. `894c884` to `f031aaf` fail
+  gosec; fixed in `8bd9484`.
+
+## 2026-12-03: State guard in the step catalogue
+
+`state-guard` joins the recipe tool enum, the editor schema and `TrustedTools` with two `ValidateRecipe` rules; plugin choices refuse it for job Runners. Tests: the shared catalogue test (entry, capability, `apply` only, once) and the plugin compatibility test, each shown to fail with its rule mutated. The Control Plane unit tier also passed once with a temporary local replace of the shared module, to prove the later `go.mod` bump builds. See DECISIONS.md.
+
+
+## 2026-12-04: Final RC maintenance, Codex
+
+User authorized local implementation, tests, docs and fresh reviews while Claude publishes the previous RC. Mirror normalized off/drain/pause while preserving legacy enabled, revision and one-way retirement; drain permits only verified operation continuation and durable receipt replay. Count operation grants and parked work for readiness; require level echo from operation plugins. Validation: make generate; make test-unit (914 unit tests plus shared); make lint; targeted real PostgreSQL integration with race (model/API/pluginmanager); real DP + Core + new Rollouts + old Drift policy/report qualification. Final older-operation-plugin compatibility check is running. No public actions, dependency additions, train/release-state mutations or Docker test stacks. Full scheduler/final-set cluster upgrade E2E remains pending until artifact qualification is available.
+
+Final validation: make test-unit reports 924 tests and 1 inherited opt-in skip. Migration regression tests passed with race on PostgreSQL16, including legacy enabled=true/false, audit backfill where applicable, and refused downgrade in drain. Independent final review approved the complete diff (5 concepts, no remaining blockers). CP cross-repository policy/report proof also passed against new and old actual Rollouts peers and old Drift. No full scheduler-to-completion or final-set cluster upgrade is claimed.
+
+Final reviewer requested pre-level upgrade coverage; added it and both migration tests passed with race. Review then approved with no remaining blockers. Full scheduler/final-set qualification stays separate from these policy/report and admission proofs.
+
+Final follow-up: fenced maintenance-level downgrades against concurrent policy writers. CP reuses its existing migration-guard concurrency test; DP adds the matching real-PostgreSQL regression. Both race runs passed, and the final reviewer approved the guard hardening without blockers.
+
+
+## 2026-12-04: Native Runner retry contract
+
+- Both unsafe and read_only registrations returned 201 before the change. The real HTTP/PostgreSQL test now checks Create, PATCH, existing rows and recovery to receipt. Focused protocol tests and CI-pinned golangci-lint 2.14.0 passed. See `DECISIONS.md` and `LEARNINGS.md`.
+
+## 2026-12-04: Plugin host transport test seam
+
+- Moved the existing host initialization block into `configurePluginHost` so a local TLS integration test can exercise the same Gateway, Manager and fixed Data Plane wiring used by startup. The existing per-client roots and nil defaults stay in their owning components. The command, Gateway and Manager unit tests and CI-pinned golangci-lint 2.14.0 passed.
+
+- The startup integration test used disposable PostgreSQL state and 2 independently generated CAs. Manager status and Gateway accepted the plugin CA, and the fixed Data Plane port accepted the platform CA. The inverse chain reached zero HTTP handlers at the same URLs. Integration-tag Go lint 2.14.0 reported 0 issues.

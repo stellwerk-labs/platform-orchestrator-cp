@@ -39,3 +39,32 @@ func TestRunEveryRepeatsBoundedRunsLogsFailuresAndStops(t *testing.T) {
 	require.Len(t, entries, 2, "a failure after cancellation is shutdown, not an error")
 	require.Equal(t, "retention", entries[0].ContextMap()["job"])
 }
+
+func TestInstallationMaintenanceMirrorLogsWhenItStartsFailingAndRecovers(t *testing.T) {
+	core, logs := observer.New(zap.InfoLevel)
+	unavailable := errors.New("maintenance status unavailable")
+	results := []error{unavailable, unavailable, unavailable, nil, nil, unavailable}
+	mirror := installationMaintenanceMirror(zap.New(core), func(context.Context) error {
+		err := results[0]
+		results = results[1:]
+		return err
+	})
+	for range len(results) {
+		require.NoError(t, mirror(t.Context()), "runEvery logs nothing itself")
+	}
+	var messages []string
+	for _, entry := range logs.All() {
+		messages = append(messages, entry.Message)
+	}
+	failed, recovered := "Installation maintenance mirror failed; retrying until the Data Plane answers", "Installation maintenance mirror recovered"
+	require.Equal(t, []string{failed, recovered, failed}, messages)
+}
+
+func TestInstallationMaintenanceMirrorIsQuietAtShutdown(t *testing.T) {
+	core, logs := observer.New(zap.InfoLevel)
+	mirror := installationMaintenanceMirror(zap.New(core), func(ctx context.Context) error { return ctx.Err() })
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.NoError(t, mirror(ctx))
+	require.Zero(t, logs.Len())
+}

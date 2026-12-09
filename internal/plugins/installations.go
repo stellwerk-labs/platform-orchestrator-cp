@@ -13,6 +13,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stellwerk-labs/platform-orchestrator-iam/shared/userid"
+
+	"github.com/stellwerk-labs/platform-orchestrator-cp/internal/entitlements"
 )
 
 type AccessMode string
@@ -102,6 +104,10 @@ type Installation struct {
 	// approval scopes (environment, project) and the owned authorization
 	// policy each requires.
 	OrganizationApprovalPolicies map[string]map[string]string `json:"organization_approval_policies,omitempty"`
+	// LicenceTrust is the licence trust the served package brings for its
+	// plugin, nil without one. It replaces the operator's trust file for this
+	// plugin's licences.
+	LicenceTrust *entitlements.TrustStore `json:"-"`
 }
 
 // InstallationRegistry serves read decisions (discovery, routing, UI and
@@ -373,7 +379,7 @@ func (r *InstallationRegistry) get(ctx context.Context, snapshot *installationSn
 		return Descriptor{}, false
 	}
 	for _, protocol := range item.RequiredProtocols {
-		if protocol != EnvironmentObservationProtocol && protocol != EnvironmentObservationRecoveryProtocol && protocol != EnvironmentObservationDeletionProtocol || r.Protocols == nil || !r.Protocols.SupportsProtocol(ctx, orgID, item, protocol) {
+		if protocol != EnvironmentObservationProtocol && protocol != EnvironmentObservationRecoveryProtocol && protocol != EnvironmentObservationDeletionProtocol && protocol != PluginPipelinesProtocol || r.Protocols == nil || !r.Protocols.SupportsProtocol(ctx, orgID, item, protocol) {
 			state = StateIncompatible
 		}
 	}
@@ -414,12 +420,14 @@ func (r *InstallationRegistry) ConfiguredInstallation(orgID, pluginID string) (I
 	return detached(item), true
 }
 
-// detached deep-copies an installation. The struct contains only JSON data,
-// so a round trip detaches every nested map and slice.
+// detached deep-copies an installation. A JSON round trip detaches every
+// nested map and slice. The licence trust is not JSON data; the copy shares
+// it, because nothing changes it after the snapshot parsed it.
 func detached(item Installation) Installation {
 	encoded, _ := json.Marshal(item)
 	var clone Installation
 	_ = json.Unmarshal(encoded, &clone)
+	clone.LicenceTrust = item.LicenceTrust
 	return clone
 }
 

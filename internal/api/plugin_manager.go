@@ -168,7 +168,7 @@ func (s *Server) PushPluginPackage(ctx context.Context, request PushPluginPackag
 	if err != nil {
 		return nil, err
 	}
-	pkg, err := s.PluginManager.PushPackage(ctx, command, request.Body.ManifestSha256, request.Body.Manifest)
+	pkg, err := s.PluginManager.PushPackage(ctx, command, request.Body.ManifestSha256, request.Body.Manifest, ref.DerefOr(request.Body.PluginManifest, nil))
 	if err != nil {
 		return nil, pluginManagerError(err)
 	}
