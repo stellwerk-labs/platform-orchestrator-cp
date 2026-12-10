@@ -82,6 +82,19 @@
                       "items": {
                         "$ref": "#/components/schemas/PluginMaintenanceReport"
                       }
+                    },
+                    "maintenance": {
+                      "type": "string",
+                      "enum": [
+                        "off",
+                        "drain",
+                        "pause"
+                      ],
+                      "description": "off accepts new work; drain finishes admitted operations; pause stops plugin progression. Legacy enabled is true for drain and pause."
+                    },
+                    "drain_supported": {
+                      "type": "boolean",
+                      "description": "Every operation plugin reports its maintenance level. False for incompatible or unverifiable plugins."
                     }
                   }
                 }
@@ -90,6 +103,30 @@
           },
           "403": {
             "description": "Installation read permission required"
+          }
+        }
+      }
+    },
+    "/platform-settings/job-runners": {
+      "get": {
+        "operationId": "readJobRunnerRetirement",
+        "description": "Human platform_settings_read holders only. Lists, for each organization, its job Runners (every Runner type except native-agent) with the number of Environments assigned to each, and every Environment that is not Native-first. An Environment without a Runner adopts the native agent its Runner rules select on its next deploy; one with a Runner needs a hand-over. Each list holds at most 1000 rows; truncated says that rows were left out. Read-only and never cached.",
+        "responses": {
+          "200": {
+            "description": "What retiring job Runners leaves",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobRunnerRetirement"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Installation read permission required"
+          },
+          "503": {
+            "description": "Platform authorization unavailable"
           }
         }
       }
@@ -111,6 +148,15 @@
           },
           "enabled": {
             "type": "boolean"
+          },
+          "maintenance": {
+            "type": "string",
+            "enum": [
+              "off",
+              "drain",
+              "pause"
+            ],
+            "description": "off accepts new work; drain finishes admitted operations; pause stops plugin progression. Legacy enabled is true for drain and pause."
           }
         }
       },
@@ -150,6 +196,98 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "maintenance": {
+            "type": "string",
+            "enum": [
+              "off",
+              "drain",
+              "pause"
+            ],
+            "description": "off accepts new work; drain finishes admitted operations; pause stops plugin progression. Legacy enabled is true for drain and pause."
+          },
+          "open_operations": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Core count of active or suspended operation grants, supplied in operator status."
+          }
+        }
+      },
+      "JobRunnerRetirement": {
+        "type": "object",
+        "required": [
+          "organizations",
+          "truncated"
+        ],
+        "properties": {
+          "organizations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "org_id",
+                "job_runners",
+                "environments"
+              ],
+              "properties": {
+                "org_id": {
+                  "type": "string"
+                },
+                "job_runners": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "id",
+                      "type",
+                      "environments"
+                    ],
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "type": {
+                        "type": "string"
+                      },
+                      "environments": {
+                        "type": "integer",
+                        "format": "int64",
+                        "minimum": 0,
+                        "description": "Environments assigned to the Runner"
+                      }
+                    }
+                  }
+                },
+                "environments": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "project_id",
+                      "env_id",
+                      "runner_id"
+                    ],
+                    "properties": {
+                      "project_id": {
+                        "type": "string"
+                      },
+                      "env_id": {
+                        "type": "string"
+                      },
+                      "runner_id": {
+                        "type": "string",
+                        "nullable": true,
+                        "description": "Null: adopts its native agent on its next deploy. Otherwise: needs a hand-over."
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "truncated": {
+            "type": "boolean"
           }
         }
       }

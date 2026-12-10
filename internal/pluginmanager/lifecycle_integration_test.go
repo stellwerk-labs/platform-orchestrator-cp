@@ -71,7 +71,7 @@ func versionedPackage(t *testing.T, plugin, version string, generation int64) (j
 func (s *session) installed(plugin, backend string, raw json.RawMessage, digest string) Installation {
 	s.t.Helper()
 	ctx := s.t.Context()
-	pkg, err := s.manager.PushPackage(ctx, s.command(""), digest, raw)
+	pkg, err := s.manager.PushPackage(ctx, s.command(""), digest, raw, nil)
 	require.NoError(s.t, err)
 	s.revision = pkg.Revision
 	installation := s.installation(s.manager.CreateInstallation(ctx, s.command(""), digest, backend, "https://ui."+plugin+".example.test"))
@@ -219,7 +219,7 @@ func TestUpgradeSwitchesRegistrationsAtomicallyOnceTheSuccessorReports(t *testin
 	process.reports(id, v1Digest, 1)
 	ops.installation(writer.manager.Transition(ctx, ops.command(""), id, ActionActivate))
 	ops.installation(writer.manager.PutEnablement(ctx, ops.command(""), id, org, model.PluginEnablementEnabled, "", nil))
-	pkg, err := writer.manager.PushPackage(ctx, ops.command(""), v2Digest, v2)
+	pkg, err := writer.manager.PushPackage(ctx, ops.command(""), v2Digest, v2, nil)
 	require.NoError(t, err)
 	ops.revision = pkg.Revision
 
@@ -307,7 +307,7 @@ func TestUpgradeSwitchesRegistrationsAtomicallyOnceTheSuccessorReports(t *testin
 	require.Equal(t, "plugin_installation.upgrade", events[len(events)-2].Action)
 
 	regressing, regressingDigest := versionedPackage(t, plugin, "1.2.0", 1)
-	pkg, err = writer.manager.PushPackage(ctx, ops.command(""), regressingDigest, regressing)
+	pkg, err = writer.manager.PushPackage(ctx, ops.command(""), regressingDigest, regressing, nil)
 	require.NoError(t, err)
 	ops.revision = pkg.Revision
 	_, err = writer.manager.Upgrade(ctx, ops.command(""), id, regressingDigest)
@@ -315,7 +315,7 @@ func TestUpgradeSwitchesRegistrationsAtomicallyOnceTheSuccessorReports(t *testin
 
 	// A disabled installation is upgraded too and stays safety-only.
 	v3, v3Digest := versionedPackage(t, plugin, "1.3.0", 2)
-	pkg, err = writer.manager.PushPackage(ctx, ops.command(""), v3Digest, v3)
+	pkg, err = writer.manager.PushPackage(ctx, ops.command(""), v3Digest, v3, nil)
 	require.NoError(t, err)
 	ops.revision = pkg.Revision
 	ops.installation(writer.manager.Transition(ctx, ops.command(""), id, ActionDisable))
@@ -363,7 +363,7 @@ func TestUpgradeAcceptsOnlyALaterPackageOfThePlugin(t *testing.T) {
 	installation := ops.install(plugin, testOrganization(t, db))
 	id := installation.InstallationID
 	push := func(raw json.RawMessage, digest string) string {
-		pkg, err := writer.manager.PushPackage(ctx, ops.command(""), digest, raw)
+		pkg, err := writer.manager.PushPackage(ctx, ops.command(""), digest, raw, nil)
 		require.NoError(t, err)
 		ops.revision = pkg.Revision
 		return digest
@@ -488,7 +488,7 @@ func TestInterruptedLifecycleStepsResume(t *testing.T) {
 	process.reports(id, v1Digest, 0)
 	ops.installation(writer.manager.Transition(ctx, ops.command(""), id, ActionActivate))
 	ops.installation(writer.manager.PutEnablement(ctx, ops.command(""), id, org, model.PluginEnablementEnabled, "", nil))
-	pkg, err := writer.manager.PushPackage(ctx, ops.command(""), v2Digest, v2)
+	pkg, err := writer.manager.PushPackage(ctx, ops.command(""), v2Digest, v2, nil)
 	require.NoError(t, err)
 	ops.revision = pkg.Revision
 
@@ -555,14 +555,14 @@ func TestUpgradeCompletesWhileMaintenanceStaysEnabled(t *testing.T) {
 			if disabled {
 				ops.installation(writer.manager.Transition(ctx, ops.command(""), id, ActionDisable))
 			}
-			policy := model.InstallationMaintenance{Revision: 2, Enabled: true}
+			policy := model.InstallationMaintenance{Revision: 2, Enabled: true, Maintenance: model.MaintenancePause}
 			require.NoError(t, model.ApplyInstallationMaintenance(ctx, db, policy))
 			raw, successor := versionedPackage(t, plugin, "1.1.0", 3)
 			push := ops.command("")
-			pkg, err := writer.manager.PushPackage(ctx, push, successor, raw)
+			pkg, err := writer.manager.PushPackage(ctx, push, successor, raw, nil)
 			require.NoError(t, err)
 			ops.revision = pkg.Revision
-			replayed, err := writer.manager.PushPackage(ctx, push, successor, raw)
+			replayed, err := writer.manager.PushPackage(ctx, push, successor, raw, nil)
 			require.NoError(t, err)
 			require.Equal(t, pkg.Revision, replayed.Revision)
 			stale := ops.command("")

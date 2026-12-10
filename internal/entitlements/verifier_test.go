@@ -245,7 +245,7 @@ func TestVerifyRevocationsAndPurposeIsolation(t *testing.T) {
 	private, trust, _ := fixture(t)
 	claims := map[uint64]any{1: uint64(1), 2: "revocations", 3: "issuer.example", 4: uint64(2), 5: uint64(100), 6: [][]byte{testIssuance[:]}, 7: "production"}
 	raw := validEnvelope(t, claims, private)
-	snapshot, err := VerifyRevocations(raw, trust, Production, time.Unix(100, 0))
+	snapshot, err := VerifyRevocations(raw, trust, Production, "dev.stellwerk.progressive-rollouts", time.Unix(100, 0))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,13 +253,27 @@ func TestVerifyRevocationsAndPurposeIsolation(t *testing.T) {
 		t.Fatalf("wrong verified snapshot: %+v", snapshot)
 	}
 	trust.Issuers[0].Keys[0].Purposes = []Purpose{GrantPurpose}
-	if _, err := VerifyRevocations(raw, trust, Production, time.Unix(100, 0)); err == nil {
+	if _, err := VerifyRevocations(raw, trust, Production, "dev.stellwerk.progressive-rollouts", time.Unix(100, 0)); err == nil {
 		t.Fatal("grant-only key signed revocations")
 	}
 	trust.Issuers[0].Keys[0].Purposes = []Purpose{GrantPurpose, RevocationPurpose}
 	claims[6] = [][]byte{testIssuance[:], testIssuance[:]}
-	if _, err := VerifyRevocations(validEnvelope(t, claims, private), trust, Production, time.Unix(100, 0)); err == nil {
+	if _, err := VerifyRevocations(validEnvelope(t, claims, private), trust, Production, "dev.stellwerk.progressive-rollouts", time.Unix(100, 0)); err == nil {
 		t.Fatal("accepted duplicate revocation ID")
+	}
+}
+
+// A revocation snapshot verifies only for a plugin its issuer is trusted
+// for, so an issuer of one plugin cannot write another plugin's revocation
+// state.
+func TestRevocationsVerifyOnlyForAPluginOfTheirIssuer(t *testing.T) {
+	private, trust, _ := fixture(t)
+	raw := validEnvelope(t, map[uint64]any{1: uint64(1), 2: "revocations", 3: "issuer.example", 4: uint64(1), 5: uint64(100), 6: [][]byte{testIssuance[:]}, 7: "production"}, private)
+	if _, err := VerifyRevocations(raw, trust, Production, "dev.stellwerk.progressive-rollouts", time.Unix(100, 0)); err != nil {
+		t.Fatalf("snapshot of the issuer's plugin rejected: %v", err)
+	}
+	if _, err := VerifyRevocations(raw, trust, Production, "dev.stellwerk.drift", time.Unix(100, 0)); err == nil {
+		t.Fatal("snapshot verified for a plugin its issuer is not trusted for")
 	}
 }
 
@@ -280,10 +294,10 @@ func TestSignedTrustClassCannotBeReclassifiedByCopyingPublicKey(t *testing.T) {
 	}
 	revocationClaims := map[uint64]any{1: uint64(1), 2: "revocations", 3: "issuer.example", 4: uint64(1), 5: uint64(100), 6: [][]byte{testIssuance[:]}, 7: "development"}
 	revocationRaw := validEnvelope(t, revocationClaims, private)
-	if _, err := VerifyRevocations(revocationRaw, developmentTrust, Development, time.Unix(100, 0)); err != nil {
+	if _, err := VerifyRevocations(revocationRaw, developmentTrust, Development, "dev.stellwerk.progressive-rollouts", time.Unix(100, 0)); err != nil {
 		t.Fatalf("development revocations rejected: %v", err)
 	}
-	if _, err := VerifyRevocations(revocationRaw, productionTrust, Production, time.Unix(100, 0)); err == nil {
+	if _, err := VerifyRevocations(revocationRaw, productionTrust, Production, "dev.stellwerk.progressive-rollouts", time.Unix(100, 0)); err == nil {
 		t.Fatal("copied development key promoted its signed revocation snapshot")
 	}
 }

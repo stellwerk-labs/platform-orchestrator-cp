@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
 	"fmt"
 	"log"
 	"net/http"
@@ -26,7 +27,6 @@ import (
 	"github.com/stellwerk-labs/golib/hstandardoutbox"
 	"github.com/stellwerk-labs/golib/hvaultapi"
 	orchestratordp "github.com/stellwerk-labs/platform-orchestrator-dp/shared/v3/genclient"
-	iamadmin "github.com/stellwerk-labs/platform-orchestrator-iam/shared/adminapi"
 	orchestratoriam "github.com/stellwerk-labs/platform-orchestrator-iam/shared/genclient"
 	"github.com/stellwerk-labs/platform-orchestrator-iam/shared/userid"
 	"go.uber.org/zap"
@@ -34,12 +34,9 @@ import (
 	"github.com/stellwerk-labs/platform-orchestrator-cp/internal/api"
 	apimiddleware "github.com/stellwerk-labs/platform-orchestrator-cp/internal/api/middleware"
 	"github.com/stellwerk-labs/platform-orchestrator-cp/internal/config"
-	"github.com/stellwerk-labs/platform-orchestrator-cp/internal/entitlements"
 	"github.com/stellwerk-labs/platform-orchestrator-cp/internal/events"
 	"github.com/stellwerk-labs/platform-orchestrator-cp/internal/model"
 	"github.com/stellwerk-labs/platform-orchestrator-cp/internal/pluginentitlements"
-	"github.com/stellwerk-labs/platform-orchestrator-cp/internal/pluginmanager"
-	"github.com/stellwerk-labs/platform-orchestrator-cp/internal/plugins"
 	"github.com/stellwerk-labs/platform-orchestrator-cp/internal/ref"
 	"github.com/stellwerk-labs/platform-orchestrator-cp/internal/vault"
 
@@ -212,68 +209,16 @@ func main() {
 
 		DeploymentAdmissionIdentity: uuid.UUID(cfg.DeploymentAdmissionIdentity),
 	}
-	var gateway *plugins.Gateway
 	var entitlementAdapter *pluginentitlements.Adapter
 	if cfg.PluginHostEnabled {
-		signingKey, err := plugins.LoadSigningKey(cfg.PluginSigningKeyFile)
+		platformRoots, err := x509.SystemCertPool()
 		if err != nil {
-			zap.L().Fatal("Failed to initialize plugin gateway", zap.Error(err))
+			zap.L().Fatal("Failed to load the platform trust roots", zap.Error(err))
 		}
-		registry := &plugins.InstallationRegistry{}
-		adminClient, err := iamadmin.NewClientWithResponses(cfg.IamUrl, iamadmin.WithHTTPClient(&http.Client{Timeout: 10 * time.Second}), iamadmin.WithRequestEditorFn(func(ctx context.Context, req *http.Request) error {
-			req.Header.Set("From", userid.InternalSystemUuid.String())
-			return nil
-		}))
+		entitlementAdapter, err = configurePluginHost(ctx, cfg, &server, retention.Window, platformRoots)
 		if err != nil {
-			zap.L().Fatal("Failed to initialize canonical IAM Admin client", zap.Error(err))
+			zap.L().Fatal("Failed to initialize the plugin host", zap.Error(err))
 		}
-		gateway = &plugins.Gateway{Registry: registry, SigningKey: signingKey, Issuer: cfg.PluginIssuer, OrganizationAdmins: &plugins.IAMOrganizationAdminAuthorizer{Client: adminClient}}
-		if err := gateway.Validate(); err != nil {
-			zap.L().Fatal("Failed to initialize plugin gateway", zap.Error(err))
-		}
-		var caPEM []byte
-		if cfg.PluginCAFile != "" {
-			caPEM, err = os.ReadFile(cfg.PluginCAFile)
-			if err != nil {
-				zap.L().Fatal("Failed to read the operator plugin CA bundle", zap.Error(err))
-			}
-		}
-		gateway.Client, err = plugins.NewServiceHTTPClient(caPEM)
-		if err != nil {
-			zap.L().Fatal("Failed to initialize verified plugin transport", zap.Error(err))
-		}
-		server.PluginGateway = gateway
-		server.PluginJournalRetention = retention.Window
-		server.Plugins = registry
-		var diagnostics []pluginentitlements.Diagnostic
-		entitlementAdapter, diagnostics, err = pluginentitlements.New(db, entitlements.TrustClass(cfg.PluginEntitlementMode), cfg.PluginEntitlementTrustFile, time.Now)
-		if err != nil {
-			zap.L().Fatal("Failed to initialize offline plugin entitlements", zap.Error(err))
-		}
-		// Licence material never stops Core; a licence problem degrades only
-		// the affected plugins, which report not_entitled or untrusted.
-		for _, diagnostic := range diagnostics {
-			zap.L().Error("Plugin entitlement material was not applied; affected plugins stay unentitled", zap.String("diagnostic", diagnostic.Code), zap.String("detail", diagnostic.Detail))
-		}
-		registry.Entitlements = entitlementAdapter
-		server.PluginEntitlements = entitlementAdapter
-		server.PluginManager, err = pluginmanager.New(pluginmanager.Config{
-			Database: db, Registry: registry, Entitlements: entitlementAdapter, StatusClient: gateway.Client, IAM: iamClient, AllowDevelopmentHTTP: cfg.PluginDevelopmentHTTP,
-			Logger: zap.L(),
-		})
-		if err != nil {
-			zap.L().Fatal("Invalid Plugin Manager configuration", zap.Error(err))
-		}
-		// Serve plugins only once this replica holds a snapshot.
-		if err := server.PluginManager.Refresh(ctx); err != nil {
-			zap.L().Fatal("Failed to load the Plugin Manager state", zap.Error(err))
-		}
-		server.PluginDataPlane, err = plugins.NewDataPlanePort(cfg.DataPlaneUrl, gateway, cfg.PluginDevelopmentHTTP || cfg.PluginDataPlaneInternalHTTP)
-		if err != nil {
-			zap.L().Fatal("Failed to initialize the fixed Data Plane plugin port", zap.Error(err))
-		}
-		server.PluginDataPlane.Client = gateway.Client
-		registry.Protocols = server.PluginDataPlane
 	}
 
 	echoServer, err := hecho.DefaultEchoServerWithValidation(&hecho.ValidatedServerConfig{
@@ -303,9 +248,10 @@ func main() {
 	if cfg.ProviderRetirementEnabled {
 		go runEvery(bgCtx, 30*time.Second, 10*time.Second, server.Logger, "Provider deletion reconciliation", server.ReconcileProviderDeletions)
 	}
-	if gateway != nil {
+	// Core refuses job Runners from this mirror, so it runs without the plugin host too.
+	go runEvery(bgCtx, 2*time.Second, 10*time.Second, server.Logger, "installation maintenance mirror", installationMaintenanceMirror(server.Logger, server.ReconcileInstallationMaintenance))
+	if server.PluginGateway != nil {
 		go server.PluginManager.Run(bgCtx, cfg.PluginManagerRefreshInterval)
-		go runEvery(bgCtx, 2*time.Second, 10*time.Second, server.Logger, "installation maintenance", server.ReconcileInstallationMaintenance)
 		go runEvery(bgCtx, capabilityReconcileInterval, capabilityReconcileTimeout, server.Logger, "plugin capability reconciliation", server.PluginManager.ReconcileCapabilities)
 		go runEvery(bgCtx, entitlementSweepInterval, entitlementSweepTimeout, server.Logger, "entitlement boundary sweep", sweepPluginEntitlements(entitlementAdapter))
 		go runEvery(bgCtx, journalRetentionInterval, journalRetentionTimeout, server.Logger, "extension journal retention", pruneExtensionJournal(db, retention, server.Logger))

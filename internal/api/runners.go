@@ -36,6 +36,7 @@ var (
 var stateStorageCompatibilityMatrix = map[RunnerType][]StateStorageType{
 	RunnerTypeKubernetes:      {StateStorageTypeKubernetes, StateStorageTypeS3, StateStorageTypeGcs, StateStorageTypeAzurerm},
 	RunnerTypeKubernetesAgent: {StateStorageTypeKubernetes, StateStorageTypeS3, StateStorageTypeGcs, StateStorageTypeAzurerm},
+	RunnerTypeNativeAgent:     {StateStorageTypeKubernetes, StateStorageTypeS3, StateStorageTypeGcs, StateStorageTypeAzurerm},
 	RunnerTypeKubernetesEks:   {StateStorageTypeKubernetes, StateStorageTypeS3, StateStorageTypeGcs, StateStorageTypeAzurerm},
 	RunnerTypeKubernetesGke:   {StateStorageTypeKubernetes, StateStorageTypeS3, StateStorageTypeGcs, StateStorageTypeAzurerm},
 	RunnerTypeServerlessEcs:   {StateStorageTypeS3},
@@ -52,6 +53,7 @@ func apiRunnerFromDbRunner(rn model.Runner) Runner {
 
 	stateJson, _ := json.Marshal(rn.StateStorageConfiguration)
 	return Runner{
+		Uuid:                ref.Ref(rn.Uuid),
 		CreatedAt:           rn.CreatedAt,
 		Description:         rn.Description.Ref(),
 		Id:                  rn.Id,
@@ -70,6 +72,7 @@ func apiRunnerSummaryFromDbRunner(rn model.Runner) RunnerSummary {
 	_ = json.Unmarshal(encoded, &configuration)
 	configuration.Type = RunnerType(rn.RunnerType)
 	return RunnerSummary{
+		Uuid:                      ref.Ref(rn.Uuid),
 		CreatedAt:                 rn.CreatedAt,
 		Description:               rn.Description.Ref(),
 		Id:                        rn.Id,
@@ -87,6 +90,7 @@ func internalApiRunnerFromDbRunner(rn model.Runner) InternalRunner {
 
 	stateJson, _ := json.Marshal(rn.StateStorageConfiguration)
 	return InternalRunner{
+		Uuid:                ref.Ref(rn.Uuid),
 		CreatedAt:           rn.CreatedAt,
 		Description:         rn.Description.Ref(),
 		Id:                  rn.Id,
@@ -143,6 +147,18 @@ func (s *Server) CreateRunner(ctx context.Context, request CreateRunnerRequestOb
 	runnerType, runnerCfg, err := checkCreateBodyRunnerConfigurationStrict(request.Body.RunnerConfiguration)
 	if err != nil {
 		return CreateRunner400JSONResponse{Generate400Response(err.Error())}, nil
+	}
+	if runnerType == string(RunnerTypeNativeAgent) && len(request.Body.Id) > 128 {
+		return CreateRunner400JSONResponse{Generate400Response("native Runner ID must not exceed 128 characters")}, nil
+	}
+	// Before any secret reaches Vault.
+	if runnerType != string(RunnerTypeNativeAgent) {
+		if retired, err := s.Database.JobRunnersRetired(ctx, nil); err != nil {
+			return nil, errors.Wrap(err, "failed to read job Runner retirement")
+		} else if retired {
+			return CreateRunner409JSONResponse{N409ConflictJSONResponse: Generate409FromModelErr(model.ErrConflict{Code: model.JobRunnerRetired,
+				Message: "Job Runners are retired in this installation; register a native agent (type native-agent) instead."})}, nil
+		}
 	}
 	runnerCfg, runnerConfigSecretPath, err = s.purgeConfigurationFromSecretsAndStoreSecrets(ctx, request.OrgId, request.Body.Id, runnerType, runnerCfg)
 	if err != nil {
@@ -211,7 +227,7 @@ func (s *Server) GetRunner(ctx context.Context, request GetRunnerRequestObject) 
 	} else if err := s.checkOrgAuthorization(ctx, uid, request.OrgId, PermissionRunnerRead); err != nil {
 		return nil, err
 	}
-	runner, err := s.Database.GetRunner(ctx, nil, request.OrgId, request.RunnerId)
+	runner, err := s.Database.GetRunner(ctx, nil, request.OrgId, request.RunnerId, model.GetModeDefault)
 	if err != nil {
 		if me, ok := model.IsErrNotFound(err); ok {
 			return GetRunner404JSONResponse{N404NotFoundJSONResponse: Generate404FromModelErr(me)}, nil
@@ -224,7 +240,7 @@ func (s *Server) GetRunner(ctx context.Context, request GetRunnerRequestObject) 
 // Get runner in the org with secret configuration as secret path
 // (GET /internal/orgs/{orgId}/runners/{runnerId})
 func (s *Server) GetInternalRunner(ctx context.Context, request GetInternalRunnerRequestObject) (GetInternalRunnerResponseObject, error) {
-	runner, err := s.Database.GetRunner(ctx, nil, request.OrgId, request.RunnerId)
+	runner, err := s.Database.GetRunner(ctx, nil, request.OrgId, request.RunnerId, model.GetModeDefault)
 	if err != nil {
 		if me, ok := model.IsErrNotFound(err); ok {
 			return GetInternalRunner404JSONResponse{N404NotFoundJSONResponse: Generate404FromModelErr(me)}, nil
@@ -254,7 +270,7 @@ func (s *Server) DeleteRunner(ctx context.Context, request DeleteRunnerRequestOb
 			}
 		}()
 		var deleteSecretFromVault bool
-		if r, err := s.Database.GetRunner(ctx, tx, request.OrgId, request.RunnerId); err != nil {
+		if r, err := s.Database.GetRunner(ctx, tx, request.OrgId, request.RunnerId, model.GetModeDefault); err != nil {
 			if me, ok := model.IsErrNotFound(err); ok {
 				return DeleteRunner404JSONResponse{N404NotFoundJSONResponse: Generate404FromModelErr(me)}, nil
 			}
@@ -321,7 +337,7 @@ func (s *Server) UpdateRunner(ctx context.Context, request UpdateRunnerRequestOb
 	}()
 
 	// Get original runner
-	runner, err := s.Database.GetRunner(ctx, tx, request.OrgId, request.RunnerId)
+	runner, err := s.Database.GetRunner(ctx, tx, request.OrgId, request.RunnerId, model.GetModeForUpdate)
 	if err != nil {
 		if me, ok := model.IsErrNotFound(err); ok {
 			return UpdateRunner404JSONResponse{N404NotFoundJSONResponse: Generate404FromModelErr(me)}, nil
@@ -334,7 +350,7 @@ func (s *Server) UpdateRunner(ctx context.Context, request UpdateRunnerRequestOb
 		ctx,
 		request.OrgId,
 		request.RunnerId,
-		runner.RunnerType,
+		runner,
 		request.Body.RunnerConfiguration,
 	)
 	if err != nil {
@@ -364,6 +380,17 @@ func (s *Server) UpdateRunner(ctx context.Context, request UpdateRunnerRequestOb
 				fmt.Sprintf("state storage type '%s' is not compatible with runner type '%s', it must be one of %v", sst, runner.RunnerType, compatibleStateStorage)),
 			}, nil
 		}
+		// The hand-over compares the job Runner's current state configuration
+		// with the agent's, so after retirement changing it serves only to pass
+		// that check while the state stays where it is.
+		if runner.RunnerType != string(RunnerTypeNativeAgent) && !sameStateStorage(runner, sst, ssc) {
+			if retired, err := s.Database.JobRunnersRetired(ctx, tx); err != nil {
+				return nil, errors.Wrap(err, "failed to read job Runner retirement")
+			} else if retired {
+				return UpdateRunner409JSONResponse{N409ConflictJSONResponse: Generate409FromModelErr(model.ErrConflict{Code: model.JobRunnerRetired,
+					Message: "Job Runners are retired in this installation, so a job Runner's state storage configuration only decides whether its Environments can be handed over; changing it can make a native agent start from empty state. Register a native agent with the configuration the Environments' state is in instead."})}, nil
+			}
+		}
 	}
 
 	// Update Runner
@@ -379,4 +406,15 @@ func (s *Server) UpdateRunner(ctx context.Context, request UpdateRunnerRequestOb
 		logger.Info("runner updated")
 		return UpdateRunner200JSONResponse(apiRunnerFromDbRunner(*ret)), nil
 	}
+}
+
+// sameStateStorage reports whether kind and configuration are runner's state
+// storage configuration, as the hand-over compares them.
+func sameStateStorage(runner *model.Runner, kind string, configuration map[string]any) bool {
+	_, before, err := runner.StateStorageDigest()
+	if err != nil {
+		return false
+	}
+	_, after, err := (&model.Runner{StateStorageType: kind, StateStorageConfiguration: configuration}).StateStorageDigest()
+	return err == nil && after == before
 }

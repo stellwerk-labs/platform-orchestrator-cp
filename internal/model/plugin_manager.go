@@ -65,8 +65,13 @@ type PluginPackage struct {
 	PluginID       string          `json:"plugin_id"`
 	Version        string          `json:"version"`
 	Manifest       json.RawMessage `json:"manifest"`
-	CreatedAt      time.Time       `json:"created_at"`
-	CreatedBy      uuid.UUID       `json:"created_by"`
+	// PluginManifest is the plugin manifest whose SHA-256 is ManifestSHA256,
+	// nil for a package registered without it. It is write-only: responses
+	// and the audit show only HasPluginManifest.
+	PluginManifest    []byte    `json:"-"`
+	HasPluginManifest bool      `json:"has_plugin_manifest"`
+	CreatedAt         time.Time `json:"created_at"`
+	CreatedBy         uuid.UUID `json:"created_by"`
 }
 
 // PluginInstallation is the operator record of one installed plugin.
@@ -94,6 +99,16 @@ type PluginInstallation struct {
 	UpdatedBy            uuid.UUID                  `json:"updated_by"`
 	// Observation is what Core last read from the running plugin's status.
 	Observation *PluginStatusObservation `json:"observation,omitempty"`
+}
+
+// PackageProven reports whether the running plugin proved PackageSHA256 at
+// an activation of this installation. Only an activation makes an
+// installation active and switches its package, and only an active one is
+// disabled, so an active or disabled installation serves a proven package.
+// An installed one may never have been activated, and an uninstalled one
+// keeps its package whether it was ever activated or not.
+func (i PluginInstallation) PackageProven() bool {
+	return i.State == PluginInstallationActive || i.State == PluginInstallationDisabled
 }
 
 // PluginStatusObservation is what Core last read from the status endpoint of
@@ -340,13 +355,13 @@ func PluginManagerRevision(ctx context.Context, tx Tx) (int64, error) {
 	return revision, err
 }
 
-const pluginPackageColumns = `manifest_sha256, plugin_id, version, manifest, created_at, created_by`
+const pluginPackageColumns = `manifest_sha256, plugin_id, version, manifest, plugin_manifest, created_at, created_by`
 
 func scanPluginPackage(row interface{ Scan(...any) error }) (PluginPackage, error) {
 	var item PluginPackage
 	var manifest []byte
-	err := row.Scan(&item.ManifestSHA256, &item.PluginID, &item.Version, &manifest, &item.CreatedAt, &item.CreatedBy)
-	item.Manifest = manifest
+	err := row.Scan(&item.ManifestSHA256, &item.PluginID, &item.Version, &manifest, &item.PluginManifest, &item.CreatedAt, &item.CreatedBy)
+	item.Manifest, item.HasPluginManifest = manifest, item.PluginManifest != nil
 	return item, err
 }
 
@@ -379,11 +394,27 @@ func ListPluginPackages(ctx context.Context, tx Tx) ([]PluginPackage, error) {
 
 // InsertPluginPackage stores a new immutable package.
 func InsertPluginPackage(ctx context.Context, tx Tx, item PluginPackage) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO plugin_packages (manifest_sha256, plugin_id, version, manifest, created_by) VALUES ($1,$2,$3,$4,$5)`,
-		item.ManifestSHA256, item.PluginID, item.Version, string(item.Manifest), item.CreatedBy)
+	_, err := tx.ExecContext(ctx, `INSERT INTO plugin_packages (manifest_sha256, plugin_id, version, manifest, plugin_manifest, created_by) VALUES ($1,$2,$3,$4,$5,$6)`,
+		item.ManifestSHA256, item.PluginID, item.Version, string(item.Manifest), sql.Null[[]byte]{V: item.PluginManifest, Valid: item.PluginManifest != nil}, item.CreatedBy)
 	if isUniqueViolation(err, "plugin_packages_plugin_id_version_key") {
 		return ErrConflict{Code: "plugin_package_conflict", Message: "This plugin version is already registered with a different manifest digest."}
 	}
+	return err
+}
+
+// PluginManifestRegistered reports whether a package of the plugin is
+// registered with its plugin manifest.
+func PluginManifestRegistered(ctx context.Context, tx Tx, pluginID string) (bool, error) {
+	var registered bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM plugin_packages WHERE plugin_id=$1 AND plugin_manifest IS NOT NULL)`, pluginID).Scan(&registered)
+	return registered, err
+}
+
+// AttachPluginManifest stores the plugin manifest of a package registered
+// without it. The database refuses bytes whose SHA-256 is not the package
+// digest.
+func AttachPluginManifest(ctx context.Context, tx Tx, digest string, pluginManifest []byte) error {
+	_, err := tx.ExecContext(ctx, `UPDATE plugin_packages SET plugin_manifest=$2 WHERE manifest_sha256=$1 AND plugin_manifest IS NULL`, digest, pluginManifest)
 	return err
 }
 
@@ -797,7 +828,7 @@ func LoadPluginManagerSnapshot(ctx context.Context, db Databaser) (PluginManager
 		return snapshot, err
 	}
 	for _, installation := range installations {
-		if installation.State != PluginInstallationActive && installation.State != PluginInstallationDisabled {
+		if !installation.PackageProven() {
 			continue
 		}
 		pkg, err := GetPluginPackage(ctx, tx, installation.PackageSHA256)

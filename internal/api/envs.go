@@ -78,19 +78,20 @@ func envFromDbModel(e *model.Environment) Environment {
 		deletionPolicy = &EnvironmentDeletionPolicy{Force: *e.DeletionForce, DeleteRules: *e.DeletionDeleteRules}
 	}
 	return Environment{
-		DeletionPolicy: deletionPolicy,
-		Id:             e.Id,
-		ProjectId:      e.ProjectId,
-		ProjectUuid:    ref.Ref(e.ProjectUuid),
-		EnvTypeId:      e.EnvTypeId,
-		Uuid:           e.Uuid,
-		DisplayName:    e.DisplayName,
-		CreatedAt:      e.CreatedAt,
-		UpdatedAt:      e.UpdatedAt,
-		RunnerId:       e.RunnerId.Ref(),
-		Status:         EnvironmentStatus(e.Status),
-		StatusMessage:  e.StatusMessage.Ref(),
-		Labels:         e.Labels,
+		NativeFirstEligible: ref.Ref(e.NativeFirstEligible),
+		DeletionPolicy:      deletionPolicy,
+		Id:                  e.Id,
+		ProjectId:           e.ProjectId,
+		ProjectUuid:         ref.Ref(e.ProjectUuid),
+		EnvTypeId:           e.EnvTypeId,
+		Uuid:                e.Uuid,
+		DisplayName:         e.DisplayName,
+		CreatedAt:           e.CreatedAt,
+		UpdatedAt:           e.UpdatedAt,
+		RunnerId:            e.RunnerId.Ref(),
+		Status:              EnvironmentStatus(e.Status),
+		StatusMessage:       e.StatusMessage.Ref(),
+		Labels:              e.Labels,
 	}
 }
 
@@ -114,7 +115,7 @@ func (s *Server) ListEnvironments(ctx context.Context, request ListEnvironmentsR
 	uid, herr := GetAuthenticatedUserIdOr401(ctx)
 	if herr != nil {
 		return nil, herr
-	} else if err := s.checkOrgAuthorization(ctx, uid, request.OrgId, PermissionEnvironmentRead); err != nil {
+	} else if err := s.checkProjectAuthorization(ctx, uid, request.OrgId, request.ProjectId, PermissionEnvironmentRead); err != nil {
 		return nil, err
 	}
 	page, next, err := s.Database.ListEnvironments(
@@ -177,13 +178,21 @@ func (s *Server) createEnvAndMessageInDatabase(
 ) (*model.Environment, []*hstandardoutbox.PendingEventMessage, error) {
 
 	timeNow := time.Now().UTC()
+	runner, err := s.nativeFirstEnvironmentRunner(ctx, tx, proj.OrgId, proj.Id, envType.Id)
+	if err != nil {
+		return nil, nil, err
+	}
+	var runnerID opt.Opt[string]
+	if runner != nil {
+		runnerID = opt.Of(runner.Id)
+	}
 
 	env, err := s.Database.CreateEnvironment(ctx, tx, &model.Environment{
 		OrgId: proj.OrgId, OrgUuid: proj.OrgUuid,
 		ProjectId: proj.Id, ProjectUuid: proj.Uuid,
 		EnvTypeId: envType.Id, EnvTypeUuid: envType.Uuid,
 		Id: envId, DisplayName: displayName, CreatedAt: timeNow, UpdatedAt: timeNow,
-		Status: model.EnvironmentStatusActive, Labels: labels,
+		Status: model.EnvironmentStatusActive, Labels: labels, RunnerId: runnerID, NativeFirstEligible: runner != nil,
 	})
 	if err != nil {
 		return nil, nil, errors.Wrap(err, "failed to create environment")
@@ -366,7 +375,7 @@ func (s *Server) GetEnvironment(ctx context.Context, request GetEnvironmentReque
 	uid, herr := GetAuthenticatedUserIdOr401(ctx)
 	if herr != nil {
 		return nil, herr
-	} else if err := s.checkOrgAuthorization(ctx, uid, request.OrgId, PermissionEnvironmentRead); err != nil {
+	} else if err := s.checkEnvAuthorization(ctx, uid, request.OrgId, request.ProjectId, request.EnvId, PermissionEnvironmentRead); err != nil {
 		return nil, err
 	}
 	if out, err := s.Database.GetEnvironment(ctx, nil, request.OrgId, request.ProjectId, request.EnvId, model.GetModeDefault); err != nil {
@@ -495,10 +504,13 @@ func (s *Server) InternalForceDeleteEnvironment(ctx context.Context, request Int
 		}
 	}()
 
-	env, err := s.Database.GetEnvironment(ctx, tx, request.OrgId, request.ProjectId, request.EnvId, model.GetModeForUpdate)
+	env, err := s.Database.GetEnvironmentForFinalDeletion(ctx, tx, request.OrgId, request.ProjectId, request.EnvId)
 	if err != nil {
 		if me, ok := model.IsErrNotFound(err); ok {
 			return InternalForceDeleteEnvironment404JSONResponse{N404NotFoundJSONResponse: Generate404FromModelErr(me)}, nil
+		}
+		if conflict, ok := model.IsErrConflict(err); ok {
+			return InternalForceDeleteEnvironment409JSONResponse{N409ConflictJSONResponse: Generate409FromModelErr(conflict)}, nil
 		}
 		return nil, err
 	}
@@ -629,7 +641,7 @@ func (s *Server) UpdateRunnerInAnEnvironment(ctx context.Context, request Update
 		}
 	}()
 
-	env, err := s.Database.GetEnvironment(ctx, tx, request.OrgId, request.ProjectId, request.EnvId, model.GetModeForUpdate)
+	env, err := model.GetEnvironmentForRunnerAssignment(ctx, s.Database, tx, request.OrgId, request.ProjectId, request.EnvId)
 	if err != nil {
 		if me, ok := model.IsErrNotFound(err); ok {
 			return UpdateRunnerInAnEnvironment404JSONResponse{N404NotFoundJSONResponse: Generate404FromModelErr(me)}, nil
@@ -637,27 +649,91 @@ func (s *Server) UpdateRunnerInAnEnvironment(ctx context.Context, request Update
 		return nil, err
 	}
 
-	runners, err := s.getMatchingRunners(ctx, tx, request.OrgId, request.ProjectId, env.EnvTypeId)
-	if err != nil {
-		return nil, errors.Wrapf(err, "failed to get matching runners for environment %s/%s", request.ProjectId, request.EnvId)
-	} else if len(runners) == 0 {
-		return UpdateRunnerInAnEnvironment409JSONResponse{N409ConflictJSONResponse: Generate409FromModelErr(model.NewErrConflict("no matching runner found for the supplied environment"))}, nil
+	refreshedRunnerId, adopt, err := s.environmentRunner(ctx, tx, env)
+	if conflict, ok := model.IsErrConflict(err); ok {
+		return UpdateRunnerInAnEnvironment409JSONResponse{N409ConflictJSONResponse: Generate409FromModelErr(conflict)}, nil
+	} else if err != nil {
+		return nil, err
 	}
-	refreshedRunnerId := runners[0].Rule.RunnerId
 	if ref.DerefOr(request.Params.DryRun, false) {
 		logger.Info("dry run: returning runner ID without making changes", zap.String("runnerId", refreshedRunnerId))
 		return UpdateRunnerInAnEnvironment200JSONResponse{RunnerId: refreshedRunnerId, Updated: false}, nil
 	}
 
-	if _, err := s.Database.UpdateEnvironment(ctx, tx, request.OrgId, request.ProjectId, request.EnvId, &model.EnvironmentPatch{
-		RunnerId: opt.Of(refreshedRunnerId), UpdatedAt: time.Now().UTC(),
-	}); err != nil {
+	if adopt {
+		err = model.AdoptNativeRunner(ctx, tx, env, refreshedRunnerId)
+	} else {
+		_, err = s.Database.UpdateEnvironment(ctx, tx, request.OrgId, request.ProjectId, request.EnvId, &model.EnvironmentPatch{
+			RunnerId: opt.Of(refreshedRunnerId), UpdatedAt: time.Now().UTC(),
+		})
+	}
+	if err != nil {
 		return nil, errors.Wrapf(err, "failed to refresh runner for environment %s/%s", request.ProjectId, request.EnvId)
 	} else if err := tx.Commit(); err != nil {
 		return nil, errors.Wrap(err, "failed to commit transaction")
 	} else {
 		logger.Info("runner updated in environment", logging.ZapRunnerId(refreshedRunnerId))
 		return UpdateRunnerInAnEnvironment200JSONResponse{RunnerId: refreshedRunnerId, Updated: true}, nil
+	}
+}
+
+// environmentRunner decides the Runner that refreshing env's Runner assigns,
+// and whether env adopts it: an Environment that never had a Runner becomes
+// Native-first on the native agent its rules select, as if created now. The
+// caller holds env as GetEnvironmentForRunnerAssignment locked it.
+func (s *Server) environmentRunner(ctx context.Context, tx model.Tx, env *model.Environment) (string, bool, error) {
+	runners, err := s.getMatchingRunners(ctx, tx, env.OrgId, env.ProjectId, env.EnvTypeId)
+	if err != nil {
+		return "", false, errors.Wrapf(err, "failed to get matching runners for environment %s/%s", env.ProjectId, env.Id)
+	}
+	if len(runners) == 0 {
+		return "", false, model.NewErrConflict("no matching runner found for the supplied environment")
+	}
+	selected, err := s.nativeFirstEnvironmentRunner(ctx, tx, env.OrgId, env.ProjectId, env.EnvTypeId)
+	if err != nil {
+		return "", false, err
+	}
+	switch {
+	case env.NativeFirstEligible:
+		if selected == nil {
+			return "", false, model.NewErrConflict("Native-first Environment requires a Native Runner; explicit custody handoff is required")
+		}
+		if err := model.CheckNativeFirstRunnerAssignment(ctx, tx, env, selected); err != nil {
+			return "", false, err
+		}
+		return selected.Id, false, nil
+	case selected == nil:
+		// No native agent is among the top rules, so the first selects a job
+		// Runner. Once they are retired, an Environment without a Runner must
+		// not get one, or it could no longer adopt its agent. One that has a
+		// Runner may still move: a hand-over can require it, and the Data Plane
+		// refuses every Deployment on a job Runner.
+		job := runners[0].Rule.RunnerId
+		if !env.RunnerId.IsSet() {
+			retired, err := s.Database.JobRunnersRetired(ctx, tx)
+			if err != nil {
+				return "", false, err
+			}
+			if retired {
+				return "", false, model.ErrConflict{Code: model.JobRunnerRetired, Message: fmt.Sprintf(
+					"The Runner rules for this Environment select job Runner '%s', and job Runners are retired in this installation; point the rules at a native agent.", job)}
+			}
+		}
+		return job, false, nil
+	case env.RunnerId.IsSet() && env.RunnerId.Must() == selected.Id:
+		// An earlier refresh assigned the agent without a hand-over.
+		return "", false, model.NewErrConflict(fmt.Sprintf("Environment '%s' is assigned native agent '%s' without being Native-first and must be handed over to it: octl environments hand-over-runner %s %s --runner %s --reason <text>. If the hand-over answers current_runner_differs, point the Runner rules at the Runner that wrote the Environment's state, refresh the Runner, point the rules back at '%s' and hand over.",
+			env.Id, selected.Id, env.ProjectId, env.Id, selected.Id, selected.Id))
+	case env.RunnerId.IsSet():
+		// Assigned the agent, the Environment could neither deploy nor be
+		// handed over: the agent cannot continue another Runner's state.
+		return "", false, model.NewErrConflict(fmt.Sprintf("Environment '%s' keeps Runner '%s' until it is handed over to the native agent '%s' its Runner rules select: octl environments hand-over-runner %s %s --runner %s --reason <text>",
+			env.Id, env.RunnerId.Must(), selected.Id, env.ProjectId, env.Id, selected.Id))
+	default:
+		if err := model.CheckNativeRunnerAdoption(ctx, tx, env); err != nil {
+			return "", false, err
+		}
+		return selected.Id, true, nil
 	}
 }
 

@@ -178,7 +178,7 @@ func (s *session) install(plugin, org string) Installation {
 	s.t.Helper()
 	ctx := s.t.Context()
 	raw, digest := pluginPackage(s.t, plugin)
-	pkg, err := s.manager.PushPackage(ctx, s.command(""), digest, raw)
+	pkg, err := s.manager.PushPackage(ctx, s.command(""), digest, raw, nil)
 	require.NoError(s.t, err)
 	s.revision = pkg.Revision
 	installation := s.installation(s.manager.CreateInstallation(ctx, s.command(""), digest, "https://"+plugin+".example.test", "https://ui."+plugin+".example.test"))
@@ -304,9 +304,9 @@ func TestReplayAndStaleRevisionsNeverDuplicateAnInstallation(t *testing.T) {
 	writer := newReplica(t, db)
 	ops := newSession(t, writer.manager)
 	raw, digest := pluginPackage(t, "dev.example.rollouts")
-	pkg, err := writer.manager.PushPackage(t.Context(), ops.command("push"), digest, raw)
+	pkg, err := writer.manager.PushPackage(t.Context(), ops.command("push"), digest, raw, nil)
 	require.NoError(t, err)
-	replayedPackage, err := writer.manager.PushPackage(t.Context(), ops.command("push"), digest, raw)
+	replayedPackage, err := writer.manager.PushPackage(t.Context(), ops.command("push"), digest, raw, nil)
 	require.NoError(t, err, "the replay carries the original expected revision")
 	require.Equal(t, pkg, replayedPackage)
 	ops.revision = pkg.Revision
@@ -327,7 +327,7 @@ func TestReplayAndStaleRevisionsNeverDuplicateAnInstallation(t *testing.T) {
 
 	// Concurrent operators deciding on the same revision serialise.
 	second, secondDigest := pluginPackage(t, "dev.example.second")
-	pkg, err = writer.manager.PushPackage(t.Context(), ops.command(""), secondDigest, second)
+	pkg, err = writer.manager.PushPackage(t.Context(), ops.command(""), secondDigest, second, nil)
 	require.NoError(t, err)
 	ops.revision = pkg.Revision
 	var wg sync.WaitGroup
@@ -373,7 +373,7 @@ func TestInterruptedInstallationResumesWithoutDuplicates(t *testing.T) {
 				var err error
 				switch i {
 				case 0:
-					pkg, err := writer.manager.PushPackage(ctx, command, digest, raw)
+					pkg, err := writer.manager.PushPackage(ctx, command, digest, raw, nil)
 					return pkg.Revision, err
 				case 1:
 					installation, err = writer.manager.CreateInstallation(ctx, command, digest, "https://"+plugin+".example.test", "https://ui."+plugin+".example.test")
@@ -475,22 +475,22 @@ func TestCommandsRejectInvalidAndOutOfOrderSteps(t *testing.T) {
 		"foreign grant": strings.Replace(string(raw), "plugin.dev.example.rollouts.read", "plugin.dev.example.other.read", 1),
 		"two documents": string(raw) + "{}",
 	} {
-		_, err := writer.manager.PushPackage(ctx, ops.command(""), digest, json.RawMessage(manifest))
+		_, err := writer.manager.PushPackage(ctx, ops.command(""), digest, json.RawMessage(manifest), nil)
 		requireCode(t, err, "plugin_manifest_invalid", name)
 	}
-	_, err := writer.manager.PushPackage(ctx, ops.command(""), strings.ToUpper(digest), raw)
+	_, err := writer.manager.PushPackage(ctx, ops.command(""), strings.ToUpper(digest), raw, nil)
 	requireCode(t, err, "plugin_manifest_invalid")
-	pkg, err := writer.manager.PushPackage(ctx, ops.command(""), digest, raw)
+	pkg, err := writer.manager.PushPackage(ctx, ops.command(""), digest, raw, nil)
 	require.NoError(t, err)
 	ops.revision = pkg.Revision
-	unchanged, err := writer.manager.PushPackage(ctx, ops.command(""), digest, raw)
+	unchanged, err := writer.manager.PushPackage(ctx, ops.command(""), digest, raw, nil)
 	require.NoError(t, err)
 	require.Equal(t, pkg.Revision, unchanged.Revision, "pushing the same package again changes nothing")
 	changed := strings.Replace(string(raw), `"Rollouts"`, `"Changed"`, 1)
-	_, err = writer.manager.PushPackage(ctx, ops.command(""), digest, json.RawMessage(changed))
+	_, err = writer.manager.PushPackage(ctx, ops.command(""), digest, json.RawMessage(changed), nil)
 	requireCode(t, err, "plugin_package_conflict", "a digest names exactly one manifest")
 	sum := sha256.Sum256([]byte(changed))
-	_, err = writer.manager.PushPackage(ctx, ops.command(""), hex.EncodeToString(sum[:]), json.RawMessage(changed))
+	_, err = writer.manager.PushPackage(ctx, ops.command(""), hex.EncodeToString(sum[:]), json.RawMessage(changed), nil)
 	requireCode(t, err, "plugin_package_conflict", "a version names exactly one digest")
 
 	_, err = writer.manager.CreateInstallation(ctx, ops.command(""), strings.Repeat("0", 64), "https://rollouts.example.test", "https://ui.example.test")
@@ -559,7 +559,7 @@ func TestCommandsRejectInvalidAndOutOfOrderSteps(t *testing.T) {
 	// Another plugin cannot take a served UI route prefix.
 	other := strings.ReplaceAll(string(raw), "dev.example.rollouts", "dev.example.other")
 	otherSum := sha256.Sum256([]byte(other))
-	pkg, err = writer.manager.PushPackage(ctx, ops.command(""), hex.EncodeToString(otherSum[:]), json.RawMessage(other))
+	pkg, err = writer.manager.PushPackage(ctx, ops.command(""), hex.EncodeToString(otherSum[:]), json.RawMessage(other), nil)
 	require.NoError(t, err)
 	ops.revision = pkg.Revision
 	otherInstallation := ops.installation(writer.manager.CreateInstallation(ctx, ops.command(""), hex.EncodeToString(otherSum[:]), "https://other.example.test", "https://ui.other.example.test"))

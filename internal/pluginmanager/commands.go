@@ -59,9 +59,21 @@ type Installation struct {
 	Revision    int64                    `json:"revision"`
 }
 
+// Trust sources of an installation's licences.
+const (
+	// TrustSourcePackage: the served package brings the licence trust of its
+	// plugin, which replaces the operator's trust file.
+	TrustSourcePackage = "package"
+	// TrustSourceOperatorFile: the operator's trust file.
+	TrustSourceOperatorFile = "operator_file"
+)
+
 // InstallationEntitlement is the licence of an installation. Each enablement
 // shows the grant that covers its organization.
 type InstallationEntitlement struct {
+	// TrustSource names the trust the installation's licences are verified
+	// against.
+	TrustSource string `json:"trust_source"`
 	// InstallationGrant is the current installation-wide grant, absent
 	// without one.
 	InstallationGrant *model.PluginEntitlementGrantStatus `json:"installation_grant,omitempty"`
@@ -212,18 +224,29 @@ func (m *Manager) describe(ctx context.Context, tx model.Tx, installation model.
 // enabled organizations its limit counts, and on each enablement the grant
 // that covers its organization, its own or else the installation-wide one.
 func (m *Manager) describeEntitlement(ctx context.Context, tx model.Tx, result *Installation) error {
-	manifest, err := m.packageManifest(ctx, tx, result.PackageSHA256)
+	pkg, err := model.GetPluginPackage(ctx, tx, result.PackageSHA256)
+	if err != nil {
+		return err
+	}
+	manifest, err := plugins.DecodeManifest(pkg.Manifest)
 	if err != nil {
 		return err
 	}
 	if manifest.Entitlement == nil || manifest.Entitlement.Mode != plugins.EntitlementRequired {
 		return nil
 	}
-	grants, err := m.entitlements.GrantStatuses(ctx, tx, result.InstallationID, result.PluginID, manifest.Entitlement.Features)
+	packageTrust, err := pluginentitlements.ProvenTrust(result.PluginInstallation, pkg)
+	if err != nil {
+		m.logger.Error("Plugin licence trust was not applied; the plugin's grants show untrusted", zap.String("plugin", result.PluginID), zap.Error(err))
+	}
+	grants, err := m.entitlements.GrantStatuses(ctx, tx, result.InstallationID, result.PluginID, manifest.Entitlement.Features, packageTrust)
 	if err != nil {
 		return err
 	}
-	result.Entitlement = &InstallationEntitlement{EnabledOrganizations: enabledOrganizations(result.Organizations)}
+	result.Entitlement = &InstallationEntitlement{TrustSource: TrustSourceOperatorFile, EnabledOrganizations: enabledOrganizations(result.Organizations)}
+	if packageTrust != nil {
+		result.Entitlement.TrustSource = TrustSourcePackage
+	}
 	if grant, found := grants[""]; found {
 		result.Entitlement.InstallationGrant = &grant
 	}
@@ -273,9 +296,14 @@ func checkOrganizationLimit(ctx context.Context, tx model.Tx, installation model
 		"The installation-wide licence allows %d enabled organizations; %d are enabled and the change would enable %d more. Import a grant with a higher limit or disable an organization first.", limit, enabled, added)}
 }
 
-// PushPackage registers an immutable package. Pushing the same digest and
-// manifest again changes nothing.
-func (m *Manager) PushPackage(ctx context.Context, command Command, digest string, raw json.RawMessage) (Package, error) {
+// PushPackage registers an immutable package, optionally with its plugin
+// manifest (pluginManifest, nil without it), the exact bytes whose SHA-256 is
+// digest. Pushing the same digest and manifest again changes nothing, except
+// that it attaches the plugin manifest to a package registered without it.
+// Once a package of the plugin has its plugin manifest, a new package needs
+// one too: without it the plugin's next version would fall back to the
+// operator's trust file, which may still trust a key the publisher dropped.
+func (m *Manager) PushPackage(ctx context.Context, command Command, digest string, raw json.RawMessage, pluginManifest []byte) (Package, error) {
 	manifest, err := plugins.DecodeManifest(raw)
 	if err != nil {
 		return Package{}, invalid("plugin_manifest_invalid", err)
@@ -286,12 +314,19 @@ func (m *Manager) PushPackage(ctx context.Context, command Command, digest strin
 	if !manifestDigest.MatchString(digest) {
 		return Package{}, invalid("plugin_manifest_invalid", fmt.Errorf("the manifest digest must be a lowercase SHA-256 hex string"))
 	}
+	payload := map[string]any{"manifest_sha256": digest, "manifest": manifest}
+	if pluginManifest != nil {
+		if err := plugins.ValidatePluginManifest(pluginManifest, digest, manifest); err != nil {
+			return Package{}, invalid("plugin_package_manifest_invalid", err)
+		}
+		payload["plugin_manifest"] = pluginManifest
+	}
 	canonical, err := json.Marshal(manifest)
 	if err != nil {
 		return Package{}, err
 	}
 	var result Package
-	err = m.execute(ctx, command, "plugin_package.push", map[string]any{"manifest_sha256": digest, "manifest": manifest},
+	err = m.execute(ctx, command, "plugin_package.push", payload,
 		func(ctx context.Context, tx model.Tx) (*model.PluginManagerChange, error) {
 			existing, err := model.GetPluginPackage(ctx, tx, digest)
 			if err == nil {
@@ -302,12 +337,30 @@ func (m *Manager) PushPackage(ctx context.Context, command Command, digest strin
 				if same, err := equalJSON(stored, manifest); err != nil || !same {
 					return nil, conflictOr(err, model.ErrConflict{Code: "plugin_package_conflict", Message: "The manifest digest is already registered with a different manifest."})
 				}
-				return nil, nil
+				// Bytes of this digest are the package's own, so they attach.
+				if pluginManifest == nil || existing.PluginManifest != nil {
+					return nil, nil
+				}
+				if err := model.AttachPluginManifest(ctx, tx, digest, pluginManifest); err != nil {
+					return nil, err
+				}
+				attached, err := model.GetPluginPackage(ctx, tx, digest)
+				return &model.PluginManagerChange{Action: "plugin_package.push", Before: existing, After: attached}, err
 			}
 			if _, missing := model.IsErrNotFound(err); !missing {
 				return nil, err
 			}
-			pkg := model.PluginPackage{ManifestSHA256: digest, PluginID: manifest.ID, Version: manifest.Version, Manifest: canonical, CreatedBy: command.Actor}
+			if pluginManifest == nil {
+				required, err := model.PluginManifestRegistered(ctx, tx, manifest.ID)
+				if err != nil {
+					return nil, err
+				}
+				if required {
+					return nil, model.ErrConflict{Code: "plugin_package_manifest_required", Message: fmt.Sprintf(
+						"Packages of plugin %s are registered with their plugin manifest, so this package needs its plugin manifest too. Register it with plugin_manifest, which octl sends from the version that reads the chart's plugin manifest.", manifest.ID)}
+				}
+			}
+			pkg := model.PluginPackage{ManifestSHA256: digest, PluginID: manifest.ID, Version: manifest.Version, Manifest: canonical, PluginManifest: pluginManifest, CreatedBy: command.Actor}
 			if err := model.InsertPluginPackage(ctx, tx, pkg); err != nil {
 				return nil, err
 			}
@@ -501,7 +554,7 @@ func (m *Manager) activate(ctx context.Context, command Command, id uuid.UUID) (
 				after.State = model.PluginInstallationActive
 			}
 			if before.TargetPackageSHA256 != "" {
-				if manifest, err = m.packageManifest(ctx, tx, before.TargetPackageSHA256); err != nil {
+				if manifest, err = m.registrationManifest(ctx, tx, before.TargetPackageSHA256); err != nil {
 					return nil, err
 				}
 				after.PackageSHA256, after.TargetPackageSHA256 = before.TargetPackageSHA256, ""
@@ -654,7 +707,7 @@ func (m *Manager) validateUpgrade(ctx context.Context, tx model.Tx, installation
 	return m.validateServed(candidate, target)
 }
 
-func (m *Manager) packageManifest(ctx context.Context, tx model.Tx, digest string) (plugins.Manifest, error) {
+func (m *Manager) registrationManifest(ctx context.Context, tx model.Tx, digest string) (plugins.Manifest, error) {
 	pkg, err := model.GetPluginPackage(ctx, tx, digest)
 	if err != nil {
 		return plugins.Manifest{}, err
@@ -663,7 +716,7 @@ func (m *Manager) packageManifest(ctx context.Context, tx model.Tx, digest strin
 }
 
 // validateServed checks that Core can serve the complete installation with
-// the package manifest.
+// the registration manifest.
 func (m *Manager) validateServed(installation model.PluginInstallation, manifest plugins.Manifest) error {
 	item := view(installation, manifest)
 	item.RequiredProtocols = manifest.RequiredProtocols
@@ -803,7 +856,7 @@ func (m *Manager) lockInstallation(ctx context.Context, tx model.Tx, id uuid.UUI
 	if err != nil {
 		return installation, plugins.Manifest{}, err
 	}
-	manifest, err := m.packageManifest(ctx, tx, installation.PackageSHA256)
+	manifest, err := m.registrationManifest(ctx, tx, installation.PackageSHA256)
 	return installation, manifest, err
 }
 

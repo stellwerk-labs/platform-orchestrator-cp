@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/stellwerk-labs/platform-orchestrator-iam/shared/authz"
 )
 
 // MaxManifestBytes bounds one encoded registration manifest.
@@ -93,15 +95,15 @@ const environmentScope = "environment"
 func DecodeManifest(raw []byte) (Manifest, error) {
 	var manifest Manifest
 	if len(raw) > MaxManifestBytes {
-		return manifest, fmt.Errorf("plugin manifest exceeds %d bytes", MaxManifestBytes)
+		return manifest, fmt.Errorf("registration manifest exceeds %d bytes", MaxManifestBytes)
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&manifest); err != nil {
-		return Manifest{}, fmt.Errorf("decode plugin manifest: %w", err)
+		return Manifest{}, fmt.Errorf("decode registration manifest: %w", err)
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF {
-		return Manifest{}, fmt.Errorf("plugin manifest must contain one JSON document")
+		return Manifest{}, fmt.Errorf("registration manifest must contain one JSON document")
 	}
 	return manifest, nil
 }
@@ -310,7 +312,7 @@ func validateServiceGrants(m Manifest) error {
 	}
 	seen := map[string]bool{}
 	for _, grant := range m.ServiceGrants {
-		if !operationIdentifier.MatchString(grant.Action) || seen[grant.Action] || !m.owns(grant.Permission) || (grant.Scope != "organization" && grant.Scope != environmentScope) {
+		if !operationIdentifier.MatchString(grant.Action) || seen[grant.Action] || !m.owns(grant.Permission) || (grant.Scope != string(authz.PermissionScopeOrganization) && grant.Scope != environmentScope) {
 			return fmt.Errorf("service grants require unique actions, owned capabilities and exact scope")
 		}
 		seen[grant.Action] = true

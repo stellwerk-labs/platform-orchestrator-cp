@@ -194,10 +194,15 @@ func VerifyGrant(raw []byte, trust TrustStore, mode TrustClass, binding Binding,
 	return claims, nil
 }
 
-// VerifyRevocations authenticates a complete signed snapshot. The caller must
-// enforce monotonic sequence and superset rules against its persisted state.
-func VerifyRevocations(raw []byte, trust TrustStore, mode TrustClass, now time.Time) (Revocations, error) {
+// VerifyRevocations authenticates a complete signed snapshot for plugin: the
+// issuer must be trusted for that plugin, as for its grants. The caller must
+// enforce monotonic sequence and superset rules against the plugin's
+// persisted state.
+func VerifyRevocations(raw []byte, trust TrustStore, mode TrustClass, plugin string, now time.Time) (Revocations, error) {
 	var out Revocations
+	if len(plugin) > 255 || !pluginID.MatchString(plugin) {
+		return out, errors.New("invalid plugin of a revocation snapshot")
+	}
 	message, kid, payload, err := decodeEnvelope(raw)
 	if err != nil {
 		return out, err
@@ -206,7 +211,7 @@ func VerifyRevocations(raw []byte, trust TrustStore, mode TrustClass, now time.T
 	if err != nil {
 		return out, err
 	}
-	key, err := selectKey(trust, mode, claims.Issuer, kid, RevocationPurpose, "", claims.IssuedAt)
+	key, err := selectKey(trust, mode, claims.Issuer, kid, RevocationPurpose, plugin, claims.IssuedAt)
 	if err != nil {
 		return out, err
 	}

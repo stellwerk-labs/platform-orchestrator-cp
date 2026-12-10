@@ -101,6 +101,11 @@ func ApplyExternalModuleOperation(ctx context.Context, db Databaser, command Ext
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	var draining bool
+	if err := tx.QueryRowContext(ctx, `SELECT maintenance='drain' FROM installation_maintenance WHERE singleton FOR SHARE`).Scan(&draining); err != nil {
+		return nil, err
+	}
+	preparedReserve := false
 	if command.GrantFence > 0 {
 		if err := lockExternalGrant(ctx, tx, command.OrgID, command.PluginID, command.OperationID); err != nil {
 			return nil, err
@@ -119,7 +124,8 @@ func ApplyExternalModuleOperation(ctx context.Context, db Databaser, command Ext
 		// operation's Module reservations. The active, fenced operation below
 		// still has to prove exact ownership before that cleanup can proceed.
 		releaseCleanup := command.Action == externalActionRelease && (grant.State == grantStateSuspended || grant.State == grantStateReleased)
-		allowed := grant.State == grantStateActive || command.Action == externalActionReserve && grant.State == grantStatePrepared || releaseCleanup
+		preparedReserve = command.Action == externalActionReserve && grant.State == grantStatePrepared
+		allowed := grant.State == grantStateActive || preparedReserve || releaseCleanup
 		if !allowed {
 			return nil, NewErrConflict("operation grant cannot mutate module reservations or defaults in this state")
 		}
@@ -161,6 +167,9 @@ func ApplyExternalModuleOperation(ctx context.Context, db Databaser, command Ext
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
+	}
+	if draining && (preparedReserve || command.Action != externalActionRelease && command.GrantFence <= 0) {
+		return nil, NewErrConflict("maintenance drain requires an active operation grant")
 	}
 	var fence int64
 	var state string

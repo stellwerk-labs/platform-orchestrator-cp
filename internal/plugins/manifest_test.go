@@ -29,6 +29,15 @@ func TestManifestKeepsTheStatusContractToCore(t *testing.T) {
 	require.EqualValues(t, 7, decoded.MigrationGeneration)
 }
 
+// Errors about the registration manifest name it, so they are not taken for
+// errors about the plugin manifest.
+func TestRegistrationManifestErrorsNameTheRegistrationManifest(t *testing.T) {
+	for _, raw := range []string{`{"id":`, `{} {}`, `{"id":"` + strings.Repeat("x", MaxManifestBytes) + `"}`} {
+		_, err := DecodeManifest([]byte(raw))
+		require.ErrorContains(t, err, "registration manifest")
+	}
+}
+
 func TestManifestContributionsCannotCollide(t *testing.T) {
 	workflow := func() Manifest {
 		return Manifest{ID: "dev.example.workflow", DisplayName: "Workflow", Version: "1.0.0",

@@ -5,10 +5,12 @@ package api
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -299,6 +301,123 @@ func TestPluginManagerOperatorAPIInstallsWithoutRestart(t *testing.T) {
 	require.NotEmpty(t, ref.DerefOr(last.RequestId, ""), "the request ID of the operator call is audited")
 	require.Contains(t, string(last.Before), `"state":"active"`)
 	require.Contains(t, string(last.After), `"state":"disabled"`)
+}
+
+// A package registers with the exact bytes of its plugin manifest. Core
+// keeps them write-only: the push and list responses and the audit say only
+// whether a package has one. Pushing them again changes nothing; pushing them
+// for a package registered without them attaches them, because bytes of the
+// package digest are the package's own.
+func TestPackagePushStoresThePluginManifest(t *testing.T) {
+	db, _ := pluginDeploymentBoundaryDatabase(t)
+	iam := operatorIAM(t)
+	api := newOperatorAPI(t, pluginManagerServer(t, db, iam), iam)
+	push := func(version string, pluginManifest *[]byte) *httptest.ResponseRecorder {
+		t.Helper()
+		bytes := []byte(`{"schemaVersion":1,"pluginId":"dev.example.other","pluginVersion":"` + version + `"}`)
+		return api.call(pluginOperator, http.MethodPost, "/plugin-packages", uuid.NewString(), PluginPackagePush{
+			ExpectedRevision: api.revision(), Reason: "Register the package", ManifestSha256: sha256Hex(bytes), PluginManifest: pluginManifest,
+			Manifest: json.RawMessage(`{"id":"dev.example.other","display_name":"Other","version":"` + version + `"}`)})
+	}
+	unattached := decode[PluginPackage](t, push("1.0.0", nil), http.StatusCreated)
+	require.False(t, unattached.HasPluginManifest)
+	second := []byte(`{"schemaVersion":1,"pluginId":"dev.example.other","pluginVersion":"1.1.0"}`)
+	response := push("1.1.0", &second)
+	created := decode[PluginPackage](t, response, http.StatusCreated)
+	require.True(t, created.HasPluginManifest)
+	require.NotContains(t, response.Body.String(), `"plugin_manifest"`, "the bytes are write-only")
+	again := decode[PluginPackage](t, push("1.1.0", &second), http.StatusCreated)
+	require.Equal(t, *created.Revision, *again.Revision, "the same package and plugin manifest change nothing")
+
+	first := []byte(`{"schemaVersion":1,"pluginId":"dev.example.other","pluginVersion":"1.0.0"}`)
+	attached := decode[PluginPackage](t, push("1.0.0", &first), http.StatusCreated)
+	require.Equal(t, *again.Revision+1, *attached.Revision)
+	require.True(t, attached.HasPluginManifest)
+	audit := api.lastAudit()
+	require.Equal(t, "plugin_package.push", audit.Action)
+	require.Contains(t, string(audit.Before), `"has_plugin_manifest":false`)
+	require.Contains(t, string(audit.After), `"has_plugin_manifest":true`)
+	require.NotContains(t, string(audit.After), base64.StdEncoding.EncodeToString(first))
+	list := api.call(pluginOperator, http.MethodGet, "/plugin-packages", "", nil)
+	page := decode[PluginPackagePage](t, list, http.StatusOK)
+	require.Len(t, page.Items, 2)
+	require.True(t, page.Items[0].HasPluginManifest)
+	require.True(t, page.Items[1].HasPluginManifest)
+	require.NotContains(t, list.Body.String(), `"plugin_manifest"`)
+
+	foreign := []byte(`{"schemaVersion":1,"pluginId":"dev.example.other","pluginVersion":"1.2.0"}`)
+	requireErrorCode(t, api.call(pluginOperator, http.MethodPost, "/plugin-packages", uuid.NewString(), PluginPackagePush{
+		ExpectedRevision: api.revision(), Reason: "Register the package", ManifestSha256: sha256Hex(first), PluginManifest: &foreign,
+		Manifest: json.RawMessage(`{"id":"dev.example.other","display_name":"Other","version":"1.2.0"}`)}), http.StatusBadRequest, "plugin_package_manifest_invalid")
+}
+
+// A push's size is bounded before Core decodes it: the body at 2 MiB before
+// any JSON decoding, the base64 plugin manifest at the length of 256 KiB
+// before it is decoded.
+func TestPackagePushSizeIsBoundedBeforeDecoding(t *testing.T) {
+	db, _ := pluginDeploymentBoundaryDatabase(t)
+	iam := operatorIAM(t)
+	api := newOperatorAPI(t, pluginManagerServer(t, db, iam), iam)
+	push := func(displayName string, pluginManifest []byte) *httptest.ResponseRecorder {
+		t.Helper()
+		return api.call(pluginOperator, http.MethodPost, "/plugin-packages", uuid.NewString(), PluginPackagePush{
+			ExpectedRevision: api.revision(), Reason: "Register the package", ManifestSha256: sha256Hex(pluginManifest), PluginManifest: &pluginManifest,
+			Manifest: json.RawMessage(`{"id":"dev.example.other","display_name":"` + displayName + `","version":"1.0.0"}`)})
+	}
+	require.Equal(t, http.StatusRequestEntityTooLarge, push(strings.Repeat("x", 2<<20), []byte(`{}`)).Code)
+	// Base64 rounds up to whole groups of 3 bytes, so the encoded bound admits
+	// up to 2 bytes more; the handler checks the exact size after decoding.
+	oversized := push("Other", bytes.Repeat([]byte(" "), plugins.MaxPluginManifestBytes+3))
+	require.Equal(t, http.StatusBadRequest, oversized.Code)
+	require.NotContains(t, oversized.Body.String(), "plugin_package_manifest_invalid", "the request validator refuses it before the handler decodes it")
+}
+
+// Once a package of a plugin is registered with its plugin manifest, the
+// plugin's licence trust may come from it, so a later package without one is
+// refused: it would bring the operator file back. A first package without
+// one stays allowed, and so do attaching it to that digest and pushing that
+// digest again without it.
+func TestPackagesOfAPluginWithAPluginManifestNeedOne(t *testing.T) {
+	db, _ := pluginDeploymentBoundaryDatabase(t)
+	iam := operatorIAM(t)
+	api := newOperatorAPI(t, pluginManagerServer(t, db, iam), iam)
+	push := func(version string, withManifest bool) *httptest.ResponseRecorder {
+		t.Helper()
+		pluginManifest := []byte(`{"schemaVersion":1,"pluginId":"dev.example.other","pluginVersion":"` + version + `"}`)
+		body := PluginPackagePush{ExpectedRevision: api.revision(), Reason: "Register the package", ManifestSha256: sha256Hex(pluginManifest),
+			Manifest: json.RawMessage(`{"id":"dev.example.other","display_name":"Other","version":"` + version + `"}`)}
+		if withManifest {
+			body.PluginManifest = &pluginManifest
+		}
+		return api.call(pluginOperator, http.MethodPost, "/plugin-packages", uuid.NewString(), body)
+	}
+	require.Equal(t, http.StatusCreated, push("1.0.0", false).Code, "a first package without a plugin manifest")
+	require.Equal(t, http.StatusCreated, push("1.1.0", true).Code)
+	refused := push("1.2.0", false)
+	requireErrorCode(t, refused, http.StatusConflict, "plugin_package_manifest_required")
+	require.Contains(t, refused.Body.String(), "octl")
+	require.Equal(t, http.StatusCreated, push("1.0.0", true).Code, "attaching the plugin manifest to a registered digest")
+	require.Equal(t, http.StatusCreated, push("1.1.0", false).Code, "the same digest again without it changes nothing")
+}
+
+// The idempotency fingerprint of a push covers the plugin manifest: the same
+// key replays the same request, and the same key with the plugin manifest
+// added is another request.
+func TestPackagePushReplaysOnlyTheSameRequest(t *testing.T) {
+	db, _ := pluginDeploymentBoundaryDatabase(t)
+	iam := operatorIAM(t)
+	api := newOperatorAPI(t, pluginManagerServer(t, db, iam), iam)
+	pluginManifest := []byte(`{"schemaVersion":1,"pluginId":"dev.example.other","pluginVersion":"1.0.0"}`)
+	request := PluginPackagePush{ExpectedRevision: api.revision(), Reason: "Register the package", ManifestSha256: sha256Hex(pluginManifest),
+		Manifest: json.RawMessage(`{"id":"dev.example.other","display_name":"Other","version":"1.0.0"}`)}
+	key := uuid.NewString()
+	first := api.call(pluginOperator, http.MethodPost, "/plugin-packages", key, request)
+	require.Equal(t, http.StatusCreated, first.Code, first.Body.String())
+	replay := api.call(pluginOperator, http.MethodPost, "/plugin-packages", key, request)
+	require.Equal(t, http.StatusCreated, replay.Code)
+	require.JSONEq(t, first.Body.String(), replay.Body.String())
+	request.PluginManifest = &pluginManifest
+	requireErrorCode(t, api.call(pluginOperator, http.MethodPost, "/plugin-packages", key, request), http.StatusConflict, "plugin_manager_idempotency_conflict")
 }
 
 func TestOnlyPlatformOperatorsReachThePluginManager(t *testing.T) {

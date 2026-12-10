@@ -44,6 +44,7 @@ func MockServer(t *testing.T) (*echo.Echo, *Server, func()) {
 		return messages, nil
 	}).AnyTimes()
 	db.EXPECT().AsReliableOutboxStore().Return(store).AnyTimes()
+	db.EXPECT().JobRunnersRetired(gomock.Any(), gomock.Any()).Return(false, nil).AnyTimes()
 	vlt := mockvault.NewMockVaultClientInterface(ctrl)
 	orchestratoriam := mockorchestratoriam.NewMockClientWithResponsesInterface(ctrl)
 	orchestratordp := mockorchestratordp.NewMockClientWithResponsesInterface(ctrl)
