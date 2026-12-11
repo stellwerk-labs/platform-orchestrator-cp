@@ -40,7 +40,7 @@ func maintenancePeer(t *testing.T, repo, pattern string, environment []string) s
 		cmd.Args[len(cmd.Args)-1] = "./internal/service"
 	}
 	cmd.Dir = repo
-	cmd.Env = append(os.Environ(), append(environment, "GOTOOLCHAIN=go1.26.11", "MAINTENANCE_PEER_READY="+ready, "MAINTENANCE_PEER_STOP="+stop)...)
+	cmd.Env = append(os.Environ(), append(environment, "GOTOOLCHAIN=go1.26.12", "MAINTENANCE_PEER_READY="+ready, "MAINTENANCE_PEER_STOP="+stop)...)
 	cmd.Stdout, cmd.Stderr = log, log
 	require.NoError(t, cmd.Start())
 	done := make(chan error, 1)
