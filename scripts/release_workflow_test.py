@@ -103,6 +103,14 @@ class WorkflowTests(unittest.TestCase):
             self.assertLess(producer.index(earlier), producer.index(later))
         self.assertIn('mv "$RUNNER_TEMP/server-image.tar" "$RUNNER_TEMP/server-evidence"', producer)
         self.assertNotIn("path: ${{ runner.temp }}/server-image-repro.tar", producer)
+        self.assertIn("cosign_artifact_id: ${{ steps.upload-cosign.outputs.artifact-id }}", producer)
+        self.assertIn("name: qualified-cosign-${{ github.run_id }}-${{ github.run_attempt }}", producer)
+        self.assertIn("path: ${{ runner.temp }}/server-cosign/cosign", producer)
+        self.assertNotIn("id-token: write", producer)
+        signer_preparation = ("Retain original qualified artifact", "Setup pinned compiler for Cosign",
+                              "scripts/install-release-cosign.sh", "Retain the qualified Cosign executable")
+        for earlier, later in zip(signer_preparation, signer_preparation[1:]):
+            self.assertLess(producer.index(earlier), producer.index(later))
         for name in ("candidate-release", "release"):
             job = jobs[name]
             self.assertIn("github.repository == 'stellwerk-labs/", job)
@@ -116,10 +124,17 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn('--scan-only', job)
             self.assertIn("PRODUCER_RUN_ATTEMPT: ${{ needs.qualified-artifact.outputs.producer_attempt }}", job)
             self.assertIn("artifact-ids: ${{ needs.qualified-artifact.outputs.artifact_id }}", job)
+            self.assertIn("if: needs.qualified-artifact.outputs.cosign_artifact_id != ''", job)
+            self.assertIn("artifact-ids: ${{ needs.qualified-artifact.outputs.cosign_artifact_id }}", job)
+            self.assertIn("path: ${{ runner.temp }}/server-cosign", job)
+            self.assertIn('cosign="$RUNNER_TEMP/server-cosign/cosign"', job)
             self.assertIn("ARTIFACT_DIGEST: ${{ needs.qualified-artifact.outputs.artifact_digest }}", job)
             self.assertIn("INVENTORY_SHA: ${{ needs.qualified-artifact.outputs.inventory_sha }}", job)
             gates = ("server-publication.py artifact", "uses: actions/download-artifact@",
-                     "server-publication.py check", "server-publication.py verify", "gh release create",
+                     "server-publication.py check", "server-publication.py verify",
+                     'mkdir -m 0700 -- "$RUNNER_TEMP/server-cosign"',
+                     "Download the qualified Cosign executable", 'verify_release_cosign "$cosign"',
+                     'chmod 0555 "$cosign"', "gh release create",
                      "check-server-artifact.sh", 'cmp "$RUNNER_TEMP/server-handoff/server-evidence/platforms.json"',
                      "server-publication.py publish", "authenticate-server-artifact.sh", "gh release edit")
             for earlier, later in zip(gates, gates[1:]):
