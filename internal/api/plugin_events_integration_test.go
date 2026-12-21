@@ -7,12 +7,15 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/stellwerk-labs/golib/hecho"
+	"github.com/stellwerk-labs/golib/hstandardoutbox"
 	iamapi "github.com/stellwerk-labs/platform-orchestrator-iam/shared/genclient"
 	"github.com/stellwerk-labs/platform-orchestrator-iam/shared/userid"
 	"github.com/stretchr/testify/assert"
@@ -20,7 +23,9 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/stellwerk-labs/platform-orchestrator-cp/internal/api/middleware"
+	"github.com/stellwerk-labs/platform-orchestrator-cp/internal/model"
 	"github.com/stellwerk-labs/platform-orchestrator-cp/internal/plugins"
+	"github.com/stellwerk-labs/platform-orchestrator-cp/shared/v3/genevents"
 )
 
 func TestPluginEventsRequireScopedServiceAuthority(t *testing.T) {
@@ -30,7 +35,8 @@ func TestPluginEventsRequireScopedServiceAuthority(t *testing.T) {
 	item := plugins.Installation{ID: grant.PluginID, DisplayName: "Workflow", Version: "1.0.0", Backend: "https://workflow.test", ServiceUserID: service, AdmissionCheckerID: checker, Organizations: map[string]plugins.AvailabilityState{grant.OrgID: plugins.StateAvailable}, OrganizationTimezones: map[string]string{grant.OrgID: "Europe/Berlin"}, ServiceGrants: []plugins.ServiceGrant{
 		{Action: "resource-events.read", Permission: permission, Scope: "environment"}, {Action: "events.publish", Permission: permission, Scope: "environment"},
 	}}
-	var denied atomic.Bool
+	var denied, removed, denySibling atomic.Bool
+	var sibling uuid.UUID
 	iam := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body iamapi.InternalAuthorizeBody
 		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body)) {
@@ -38,8 +44,19 @@ func TestPluginEventsRequireScopedServiceAuthority(t *testing.T) {
 			return
 		}
 		assert.Equal(t, grant.ActorID, body.UserId)
-		assert.Equal(t, []iamapi.ResourcePermissionCheck{environmentCheck(grant.Intent.Environments[0].EnvironmentID, permission)}, body.Checks)
-		if denied.Load() {
+		environment := environmentCheck(grant.Intent.Environments[0].EnvironmentID, permission)
+		org := orgCheck(grant.OrgID, permission)
+		if denySibling.Load() {
+			assert.ElementsMatch(t, []iamapi.ResourcePermissionCheck{environmentCheck(sibling, permission), org}, body.Checks)
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if !assert.NotEmpty(t, body.Checks) {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		assert.Contains(t, []iamapi.ResourcePermissionCheck{environment, org}, body.Checks[0])
+		if denied.Load() || removed.Load() && slices.Contains(body.Checks, environment) {
 			w.WriteHeader(403)
 		} else {
 			w.WriteHeader(204)
@@ -115,6 +132,53 @@ func TestPluginEventsRequireScopedServiceAuthority(t *testing.T) {
 	require.Equal(t, 403, call(service, http.MethodGet, "/resource-events", nil).Code)
 	require.Equal(t, 403, call(service, http.MethodPost, "/events", body).Code, "idempotent replay still requires current IAM")
 	denied.Store(false)
+	environment, err := db.GetEnvironmentByUuid(t.Context(), nil, grant.OrgID, grant.Intent.Environments[0].EnvironmentID, model.GetModeDefault)
+	require.NoError(t, err)
+	siblingEnv := *environment
+	siblingEnv.Id = "survives"
+	siblingEnv.Uuid = uuid.Nil
+	surviving, err := db.CreateEnvironment(t.Context(), nil, &siblingEnv)
+	require.NoError(t, err)
+	sibling = surviving.Uuid
+	mixedIntent := grant.Intent
+	mixedIntent.Environments = append(slices.Clone(grant.Intent.Environments),
+		model.ExternalOperationEnvironment{EnvironmentID: sibling, ProjectID: environment.ProjectUuid})
+	mixed, err := model.ApplyExternalGrantCommand(t.Context(), db, model.ExternalGrantCommand{
+		OrgID: grant.OrgID, PluginID: grant.PluginID, OperationID: uuid.New(), ActorID: grant.ActorID,
+		SourceOperation: "prepare", SourceDigest: strings.Repeat("c", 64),
+		RequestID: "prepare-mixed", Action: "prepare", Reason: "Retain a live sibling", Intent: &mixedIntent,
+	})
+	require.NoError(t, err)
+	tx, err := db.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback() })
+	require.NoError(t, db.DeleteEnvironment(t.Context(), tx, grant.OrgID, environment.ProjectId, environment.Id))
+	for _, projectID := range []uuid.UUID{uuid.New(), environment.ProjectUuid} {
+		data := envEventFromDbModel(environment)
+		data.ProjectUuid = projectID
+		eventType := string(genevents.IoPlatformOrchestratorEnvironmentDeleted)
+		payload, err := json.Marshal(map[string]any{"type": eventType, "time": time.Now().UTC(), "data": data})
+		require.NoError(t, err)
+		_, err = db.InsertPendingEventMessages(t.Context(), tx, []*hstandardoutbox.PendingEventMessage{{Subject: eventType, Payload: payload}})
+		require.NoError(t, err)
+	}
+	require.NoError(t, tx.Commit())
+	removed.Store(true)
+	response = call(service, http.MethodGet, "/resource-events", nil)
+	page := decode[ReadPluginResourceEvents200JSONResponse](t, response, http.StatusOK)
+	require.Len(t, page.Events, 1)
+	assert.Equal(t, &environment.Uuid, page.Events[0].EnvironmentUuid)
+	assert.Equal(t, &environment.ProjectUuid, page.Events[0].ProjectUuid)
+	require.Equal(t, 403, call(service, http.MethodPost, "/events", body).Code, "publication retains its original authorization")
+	denied.Store(true)
+	require.Equal(t, 403, call(service, http.MethodGet, "/resource-events", nil).Code, "even an entirely removed scope needs current IAM")
+	denied.Store(false)
+	originalPath := path
+	path = "/orgs/" + grant.OrgID + "/plugins/" + grant.PluginID + "/operations/" + mixed.OperationID.String()
+	denySibling.Store(true)
+	require.Equal(t, 403, call(service, http.MethodGet, "/resource-events", nil).Code, "removed targets cannot bypass a surviving target's current IAM")
+	denySibling.Store(false)
+	path = originalPath
 	for _, availability := range []plugins.AvailabilityState{plugins.StateUnavailable, plugins.StateIncompatible} {
 		item.Organizations[grant.OrgID] = availability
 		setInstallation()

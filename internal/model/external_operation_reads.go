@@ -1,9 +1,12 @@
 package model
 
 import (
+	"context"
+	"database/sql"
 	"slices"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 )
 
 // ValidateExternalOperationRead permits inspection after suspension or release,
@@ -33,4 +36,36 @@ func ValidateExternalOperationRead(grant *ExternalOperationGrant, fence int64, a
 		}
 	}
 	return nil
+}
+
+// LookupExternalOperationEnvironments resolves only the UUIDs validated when
+// the stored grant was prepared. Deleting rows remain present until Core
+// commits their final deletion.
+func LookupExternalOperationEnvironments(ctx context.Context, db Databaser, grant ExternalOperationGrant) (map[uuid.UUID]uuid.UUID, error) {
+	current := make(map[uuid.UUID]uuid.UUID, len(grant.Intent.Environments))
+	if len(grant.Intent.Environments) == 0 {
+		return current, nil
+	}
+	ids := make([]string, 0, len(grant.Intent.Environments))
+	for _, target := range grant.Intent.Environments {
+		ids = append(ids, target.EnvironmentID.String())
+	}
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.QueryContext(ctx, `SELECT uuid,project_uuid FROM envs WHERE org_id=$1 AND uuid=ANY($2::uuid[])`, grant.OrgID, pq.Array(ids))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var environment, project uuid.UUID
+		if err := rows.Scan(&environment, &project); err != nil {
+			return nil, err
+		}
+		current[environment] = project
+	}
+	return current, rows.Err()
 }

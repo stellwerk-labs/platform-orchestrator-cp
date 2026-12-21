@@ -81,7 +81,7 @@ func (s *Server) ReadPluginInventory(ctx context.Context, request ReadPluginInve
 // and rechecks the operation actor's current IAM. Suspended and recently
 // released operations keep this safety reconciliation, as with the journal.
 func (s *Server) ReadPluginOperationInventory(ctx context.Context, request ReadPluginOperationInventoryRequestObject) (ReadPluginOperationInventoryResponseObject, error) {
-	grant, _, err := s.pluginOperationServiceGrant(ctx, request.OrgId, request.PluginId, request.OperationId, plugins.InventoryReadAction)
+	grant, _, _, err := s.pluginOperationServiceGrant(ctx, request.OrgId, request.PluginId, request.OperationId, plugins.InventoryReadAction)
 	if err != nil {
 		return nil, err
 	}

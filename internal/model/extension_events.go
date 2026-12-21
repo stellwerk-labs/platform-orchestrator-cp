@@ -287,7 +287,7 @@ var ErrExtensionResourceCursorExpired = errors.New("resource event cursor preced
 // acknowledges every entry up to it: consumers present only cursors whose
 // effects they committed, and retention never prunes past an active
 // consumer's acknowledgement.
-func ReadExtensionResourceEvents(ctx context.Context, db Databaser, grant ExternalOperationGrant, after *int64, limit int) ([]ExtensionResourceEvent, int64, error) {
+func ReadExtensionResourceEvents(ctx context.Context, db Databaser, grant ExternalOperationGrant, after *int64, limit int, removed ...uuid.UUID) ([]ExtensionResourceEvent, int64, error) {
 	if (after != nil && *after < 0) || limit < 1 || limit > 200 {
 		return nil, 0, NewErrBadRequest("invalid resource event page")
 	}
@@ -324,10 +324,27 @@ func ReadExtensionResourceEvents(ctx context.Context, db Databaser, grant Extern
 	for _, module := range grant.Intent.Modules {
 		modules = append(modules, module.String())
 	}
+	removedIDs := make([]string, 0, len(removed))
+	projects := make(map[string]string, len(removed))
+	for _, env := range grant.Intent.Environments {
+		if slices.Contains(removed, env.EnvironmentID) {
+			id := env.EnvironmentID.String()
+			removedIDs = append(removedIDs, id)
+			projects[id] = env.ProjectID.String()
+		}
+	}
+	frozenProjects, err := json.Marshal(projects)
+	if err != nil {
+		return nil, 0, err
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT cursor,event FROM extension_resource_events WHERE org_id=$1 AND cursor>$2 AND cursor<=$3
 		AND (environment_uuid IS NULL OR environment_uuid=ANY($4::uuid[]))
 		AND (module_uuid IS NULL OR module_uuid=ANY($5::uuid[]))
-		AND (environment_uuid IS NOT NULL OR module_uuid IS NOT NULL) ORDER BY cursor LIMIT $6`, grant.OrgID, start, head, pq.Array(envs), pq.Array(modules), limit)
+		AND (environment_uuid IS NOT NULL OR module_uuid IS NOT NULL)
+		AND (environment_uuid IS NULL OR NOT environment_uuid=ANY($7::uuid[]) OR (
+			event->>'type'=$8 AND event->>'project_uuid'=($9::jsonb->>environment_uuid::text) AND module_uuid IS NULL
+		)) ORDER BY cursor LIMIT $6`, grant.OrgID, start, head, pq.Array(envs), pq.Array(modules), limit,
+		pq.Array(removedIDs), string(genevents.IoPlatformOrchestratorEnvironmentDeleted), string(frozenProjects))
 	if err != nil {
 		return nil, 0, err
 	}

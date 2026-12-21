@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 	orchestratoriam "github.com/stellwerk-labs/platform-orchestrator-iam/shared/genclient"
@@ -73,6 +74,7 @@ func (s *Server) AuthorizePluginOperation(ctx context.Context, request Authorize
 	}
 	command := model.ExternalGrantCommand{OrgID: request.OrgId, PluginID: request.PluginId, OperationID: request.OperationId, ActorID: actor, SourceOperation: proof.OperationID, SourceDigest: claims.BodySHA256, RequestID: claims.RequestID, ExpectedRevision: body.ExpectedRevision, Action: string(body.Action), Reason: body.Reason}
 	var intent model.ExternalOperationIntent
+	var frozen *model.ExternalOperationGrant
 	if body.Intent != nil {
 		encoded, err := json.Marshal(body.Intent)
 		if err != nil {
@@ -87,12 +89,23 @@ func (s *Server) AuthorizePluginOperation(ctx context.Context, request Authorize
 		if err != nil {
 			return nil, pluginModelError(err)
 		}
+		frozen = grant
 		intent = grant.Intent
 	}
 	// Only service actions explicitly delegated by this source API operation may
 	// become durable. Permission names come from operator policy, never the body.
 	source := item.Operations[slices.IndexFunc(item.Operations, func(op plugins.Operation) bool { return op.ID == proof.OperationID })]
 	checks := []orchestratoriam.ResourcePermissionCheck{}
+	if body.Action == "recover" {
+		var original struct {
+			Reason string `json:"reason"`
+		}
+		if frozen == nil || body.ExpectedRevision != 0 || !source.IsSafety(proof.PathParameters) ||
+			proof.PathParameters["operationId"] != request.OperationId.String() ||
+			json.Unmarshal(proof.Body, &original) != nil || strings.TrimSpace(original.Reason) != strings.TrimSpace(body.Reason) {
+			return nil, pluginBoundaryError(403, "plugin_delegation_forbidden", "Terminal recovery requires the exact operation and reason in the signed safety command.")
+		}
+	}
 	for _, requested := range append([]string{action}, intent.Actions...) {
 		policy, exists := item.ServiceGrant(requested)
 		if !exists || body.Action == "prepare" && !slices.Contains(source.ServiceActions, requested) {
@@ -101,7 +114,16 @@ func (s *Server) AuthorizePluginOperation(ctx context.Context, request Authorize
 		if requested != action {
 			continue
 		}
-		if policy.Scope == pluginOrganizationScope {
+		if body.Action == "recover" {
+			var removed []uuid.UUID
+			checks, removed, err = s.pluginReconciliationChecks(ctx, frozen, policy.Permission)
+			if err != nil {
+				return nil, err
+			}
+			if len(removed) == 0 {
+				checks = append(checks, orgCheck(request.OrgId, policy.Permission))
+			}
+		} else if policy.Scope == pluginOrganizationScope {
 			checks = append(checks, orgCheck(request.OrgId, policy.Permission))
 		} else {
 			for _, environment := range intent.Environments {

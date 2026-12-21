@@ -26,38 +26,72 @@ type pluginResourceCursor struct {
 // operation's frozen scope. Event reconciliation remains useful after release;
 // callers that need an active grant check its state. Current IAM is still
 // required for the original actor.
-func (s *Server) pluginOperationServiceGrant(ctx context.Context, org, plugin string, operation uuid.UUID, action string) (*model.ExternalOperationGrant, plugins.Installation, error) {
+func (s *Server) pluginOperationServiceGrant(ctx context.Context, org, plugin string, operation uuid.UUID, action string) (*model.ExternalOperationGrant, plugins.Installation, []uuid.UUID, error) {
 	item, descriptor, err := s.pluginInstallationCaller(ctx, org, plugin, false)
 	if err != nil {
-		return nil, item, err
+		return nil, item, nil, err
 	}
 	grant, err := s.getPluginOperationGrant(ctx, org, plugin, operation)
 	if err != nil {
-		return nil, item, pluginModelError(err)
+		return nil, item, nil, pluginModelError(err)
 	}
 	policy, ok := item.ServiceGrant(action)
 	if !ok || !slices.Contains(grant.Intent.Actions, action) {
-		return nil, item, pluginBoundaryError(403, "plugin_service_forbidden", "The frozen operation did not delegate this action.")
+		return nil, item, nil, pluginBoundaryError(403, "plugin_service_forbidden", "The frozen operation did not delegate this action.")
 	}
 	if err := pluginFeatureAllowed(descriptor, policy.RequiredFeature, false, false); err != nil {
-		return nil, item, err
+		return nil, item, nil, err
 	}
 	checks := []orchestratoriam.ResourcePermissionCheck{}
+	var removed []uuid.UUID
 	if policy.Scope == pluginOrganizationScope || len(grant.Intent.Environments) == 0 {
 		checks = append(checks, orgCheck(org, policy.Permission))
+	} else if action == plugins.ResourceEventsReadAction || action == plugins.InventoryReadAction {
+		checks, removed, err = s.pluginReconciliationChecks(ctx, grant, policy.Permission)
+		if err != nil {
+			return nil, item, nil, err
+		}
 	} else {
 		for _, environment := range grant.Intent.Environments {
 			checks = append(checks, environmentCheck(environment.EnvironmentID, policy.Permission))
 		}
 	}
 	if err := s.pluginAuthorize(ctx, grant.ActorID, checks); err != nil {
-		return nil, item, err
+		return nil, item, nil, err
 	}
-	return grant, item, nil
+	return grant, item, removed, nil
+}
+
+// The Core grant contains only Environments whose exact UUID and project
+// existed when the intent was frozen. Missing rows can inform reconciliation.
+// The original actor must still have organization permission for missing
+// resources, and IAM independently checks each surviving Environment.
+func (s *Server) pluginReconciliationChecks(ctx context.Context, grant *model.ExternalOperationGrant, permission string) ([]orchestratoriam.ResourcePermissionCheck, []uuid.UUID, error) {
+	current, err := model.LookupExternalOperationEnvironments(ctx, s.Database, *grant)
+	if err != nil {
+		return nil, nil, pluginModelError(err)
+	}
+	checks := make([]orchestratoriam.ResourcePermissionCheck, 0, len(grant.Intent.Environments)+1)
+	var removed []uuid.UUID
+	for _, target := range grant.Intent.Environments {
+		project, exists := current[target.EnvironmentID]
+		if !exists {
+			removed = append(removed, target.EnvironmentID)
+			continue
+		}
+		if project != target.ProjectID {
+			return nil, nil, pluginBoundaryError(403, "plugin_actor_forbidden", "The operation's frozen Environment scope changed.")
+		}
+		checks = append(checks, environmentCheck(target.EnvironmentID, permission))
+	}
+	if len(removed) != 0 {
+		checks = append(checks, orgCheck(grant.OrgID, permission))
+	}
+	return checks, removed, nil
 }
 
 func (s *Server) ReadPluginResourceEvents(ctx context.Context, request ReadPluginResourceEventsRequestObject) (ReadPluginResourceEventsResponseObject, error) {
-	grant, item, err := s.pluginOperationServiceGrant(ctx, request.OrgId, request.PluginId, request.OperationId, plugins.ResourceEventsReadAction)
+	grant, item, removed, err := s.pluginOperationServiceGrant(ctx, request.OrgId, request.PluginId, request.OperationId, plugins.ResourceEventsReadAction)
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +106,7 @@ func (s *Server) ReadPluginResourceEvents(ctx context.Context, request ReadPlugi
 		presented := decoded.Sequence
 		after = &presented
 	}
-	events, next, err := model.ReadExtensionResourceEvents(ctx, s.Database, *grant, after, ref.DerefOr(request.Params.Limit, 100))
+	events, next, err := model.ReadExtensionResourceEvents(ctx, s.Database, *grant, after, ref.DerefOr(request.Params.Limit, 100), removed...)
 	if err != nil {
 		return nil, pluginResourceEventError(err)
 	}
@@ -103,7 +137,7 @@ func pluginResourceEventError(err error) error {
 }
 
 func (s *Server) PublishPluginEvent(ctx context.Context, request PublishPluginEventRequestObject) (PublishPluginEventResponseObject, error) {
-	grant, item, err := s.pluginOperationServiceGrant(ctx, request.OrgId, request.PluginId, request.OperationId, "events.publish")
+	grant, item, _, err := s.pluginOperationServiceGrant(ctx, request.OrgId, request.PluginId, request.OperationId, "events.publish")
 	if err != nil {
 		return nil, err
 	}

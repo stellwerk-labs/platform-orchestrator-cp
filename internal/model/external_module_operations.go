@@ -230,7 +230,7 @@ func ApplyExternalModuleOperation(ctx context.Context, db Databaser, command Ext
 		if command.Action == externalActionReserve && !retainActive && module.Status == moduleversions.CatalogueArchived {
 			return nil, NewErrConflict("archived Modules cannot acquire new operation reservations")
 		}
-		reservationOperationID := uuid.NewSHA1(command.OperationID, []byte(fmt.Sprintf("%s/%s/%d", command.PluginID, target.ModuleUUID, fence)))
+		reservationOperationID := externalModuleReservationOperationID(command.OperationID, command.PluginID, target.ModuleUUID, fence)
 		if command.Action == externalActionReserve && !retainActive {
 			if _, err := db.AcquireModuleOperationReservation(ctx, tx, command.OrgID, target.ModuleUUID.String(), command.PluginID, reservationOperationID, command.OperationID.String(), command.Reason, command.ActorID); err != nil {
 				return nil, err
@@ -313,6 +313,10 @@ func ApplyExternalModuleOperation(ctx context.Context, db Databaser, command Ext
 		return nil, err
 	}
 	return &result, nil
+}
+
+func externalModuleReservationOperationID(operationID uuid.UUID, pluginID string, moduleID uuid.UUID, fence int64) uuid.UUID {
+	return uuid.NewSHA1(operationID, []byte(fmt.Sprintf("%s/%s/%d", pluginID, moduleID, fence)))
 }
 
 func sameOptionalUUID(a, b *uuid.UUID) bool {
