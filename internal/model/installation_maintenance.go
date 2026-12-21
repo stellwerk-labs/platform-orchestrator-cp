@@ -125,7 +125,7 @@ func RequirePluginMaintenanceAdmission(ctx context.Context, tx Tx, action string
 	// These actions only observe or settle existing work. Rollback admission,
 	// Module restore and Pin begin are deliberately absent.
 	switch action {
-	case "external-deployment.read", "external-deployment.withdraw", "observation.grant.get", "observation.grant.revoke", "observation.get", "observation.request.get", "observation.redeploy.get", "observation.request.resolve", "observation.run.read", "observation.redeploy.resolve", "operation.suspend", "operation.release", "module.release", "pin.override.reconcile", "pin.override.restore", "pin.override.cancel", "events.publish":
+	case "external-deployment.read", "external-deployment.withdraw", "observation.grant.get", "observation.grant.revoke", "observation.get", "observation.request.get", "observation.redeploy.get", "observation.request.resolve", "observation.run.read", "observation.redeploy.resolve", "operation.suspend", "operation.release", "operation.recover", "module.release", "pin.override.reconcile", "pin.override.restore", "pin.override.cancel", "events.publish":
 		return nil
 	default:
 		return ErrInstallationMaintenance

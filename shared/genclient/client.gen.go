@@ -1067,6 +1067,7 @@ func (e PluginModuleOperationRequestAction) Valid() bool {
 const (
 	PluginOperationAuthorizationRequestActionActivate PluginOperationAuthorizationRequestAction = "activate"
 	PluginOperationAuthorizationRequestActionPrepare  PluginOperationAuthorizationRequestAction = "prepare"
+	PluginOperationAuthorizationRequestActionRecover  PluginOperationAuthorizationRequestAction = "recover"
 	PluginOperationAuthorizationRequestActionRelease  PluginOperationAuthorizationRequestAction = "release"
 	PluginOperationAuthorizationRequestActionSuspend  PluginOperationAuthorizationRequestAction = "suspend"
 )
@@ -1077,6 +1078,8 @@ func (e PluginOperationAuthorizationRequestAction) Valid() bool {
 	case PluginOperationAuthorizationRequestActionActivate:
 		return true
 	case PluginOperationAuthorizationRequestActionPrepare:
+		return true
+	case PluginOperationAuthorizationRequestActionRecover:
 		return true
 	case PluginOperationAuthorizationRequestActionRelease:
 		return true
@@ -4663,14 +4666,17 @@ type PluginOperationGrant struct {
 	BaselineDefaults map[string]*openapi_types.UUID `json:"baseline_defaults"`
 
 	// Entitlement Current non-secret licence preflight for scheduler safety. Every Core effect independently reauthorizes in its own transaction.
-	Entitlement     *PluginEntitlementStatus  `json:"entitlement,omitempty"`
-	Intent          PluginOperationIntent     `json:"intent"`
-	OperationId     openapi_types.UUID        `json:"operation_id"`
-	OrgId           string                    `json:"org_id"`
-	PluginId        string                    `json:"plugin_id"`
-	Revision        int64                     `json:"revision"`
-	SourceOperation string                    `json:"source_operation"`
-	State           PluginOperationGrantState `json:"state"`
+	Entitlement *PluginEntitlementStatus `json:"entitlement,omitempty"`
+	Intent      PluginOperationIntent    `json:"intent"`
+	OperationId openapi_types.UUID       `json:"operation_id"`
+	OrgId       string                   `json:"org_id"`
+	PluginId    string                   `json:"plugin_id"`
+
+	// RecoveryModuleFence The released Module operation fence after terminal recovery, or 0 if no Module operation existed. Present on successful recovery only.
+	RecoveryModuleFence *int64                    `json:"recovery_module_fence,omitempty"`
+	Revision            int64                     `json:"revision"`
+	SourceOperation     string                    `json:"source_operation"`
+	State               PluginOperationGrantState `json:"state"`
 }
 
 // PluginOperationGrantState defines model for PluginOperationGrant.State.

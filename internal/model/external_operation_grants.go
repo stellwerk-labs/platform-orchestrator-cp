@@ -20,6 +20,7 @@ import (
 const (
 	grantPrepare        = "prepare"
 	grantActivate       = "activate"
+	grantRecover        = "recover"
 	grantStatePrepared  = "prepared"
 	grantStateActive    = "active"
 	grantStateSuspended = "suspended"
@@ -51,15 +52,16 @@ type ExternalOperationEnvironment struct {
 }
 
 type ExternalOperationGrant struct {
-	OrgID            string                  `json:"org_id"`
-	PluginID         string                  `json:"plugin_id"`
-	OperationID      uuid.UUID               `json:"operation_id"`
-	ActorID          uuid.UUID               `json:"actor_id"`
-	SourceOperation  string                  `json:"source_operation"`
-	Intent           ExternalOperationIntent `json:"intent"`
-	BaselineDefaults map[string]*uuid.UUID   `json:"baseline_defaults"`
-	Revision         int64                   `json:"revision"`
-	State            string                  `json:"state"`
+	OrgID               string                  `json:"org_id"`
+	PluginID            string                  `json:"plugin_id"`
+	OperationID         uuid.UUID               `json:"operation_id"`
+	ActorID             uuid.UUID               `json:"actor_id"`
+	SourceOperation     string                  `json:"source_operation"`
+	Intent              ExternalOperationIntent `json:"intent"`
+	BaselineDefaults    map[string]*uuid.UUID   `json:"baseline_defaults"`
+	Revision            int64                   `json:"revision"`
+	State               string                  `json:"state"`
+	RecoveryModuleFence *int64                  `json:"recovery_module_fence,omitempty"`
 	// SafetyActivation is Core-only authority from this exact revision's
 	// immutable command receipt. It is never accepted or exposed by the API.
 	SafetyActivation bool `json:"-"`
@@ -195,7 +197,7 @@ func ApplyExternalGrantCommand(ctx context.Context, db Databaser, command Extern
 	if decoded, err := hex.DecodeString(command.SourceDigest); err != nil || len(decoded) != 32 || strings.ToLower(command.SourceDigest) != command.SourceDigest {
 		return nil, NewErrBadRequest("exact source request digest is required")
 	}
-	if !slices.Contains([]string{grantPrepare, grantActivate, "suspend", "release"}, command.Action) {
+	if !slices.Contains([]string{grantPrepare, grantActivate, "suspend", "release", grantRecover}, command.Action) {
 		return nil, NewErrBadRequest("unsupported grant command")
 	}
 	if command.SafetyActivation && command.Action != grantActivate {
@@ -294,11 +296,20 @@ func ApplyExternalGrantCommand(ctx context.Context, db Databaser, command Extern
 		if err != nil {
 			return nil, err
 		}
-		if command.ExpectedRevision != grant.Revision {
+		if command.ExpectedRevision != grant.Revision && (command.Action != grantRecover || command.ExpectedRevision != 0) {
 			return nil, NewErrConflict("operation grant revision changed")
 		}
 		switch command.Action {
 		case grantActivate:
+			var recovered bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM external_operation_grant_commands
+				WHERE org_id=$1 AND plugin_id=$2 AND operation_id=$3 AND response ? 'recovery_module_fence')`,
+				grant.OrgID, grant.PluginID, grant.OperationID).Scan(&recovered); err != nil {
+				return nil, err
+			}
+			if recovered {
+				return nil, NewErrConflict("a terminally recovered operation cannot be reactivated")
+			}
 			if !slices.Contains([]string{grantStatePrepared, grantStateSuspended, grantStateReleased, grantStateActive}, grant.State) {
 				return nil, NewErrConflict("operation grant cannot be activated from current state")
 			}
@@ -309,6 +320,13 @@ func ApplyExternalGrantCommand(ctx context.Context, db Databaser, command Extern
 				return nil, NewErrConflict("only an active grant can be suspended")
 			}
 			grant.State = grantStateSuspended
+		case grantRecover:
+			fence, err := releaseTerminalOperation(ctx, db, tx, grant, command.ActorID, command.Reason)
+			if err != nil {
+				return nil, err
+			}
+			grant.RecoveryModuleFence = &fence
+			grant.State = grantStateReleased
 		case "release":
 			if grant.State == grantStateReleased {
 				return nil, NewErrConflict("operation grant is already released")

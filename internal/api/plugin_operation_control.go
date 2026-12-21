@@ -41,8 +41,9 @@ func (s *Server) ControlPluginOperationGrant(ctx context.Context, request Contro
 	if policy.Scope == pluginOrganizationScope {
 		checks = append(checks, orgCheck(request.OrgId, policy.Permission))
 	} else {
-		for _, environment := range grant.Intent.Environments {
-			checks = append(checks, environmentCheck(environment.EnvironmentID, policy.Permission))
+		checks, _, err = s.pluginReconciliationChecks(ctx, grant, policy.Permission)
+		if err != nil {
+			return nil, err
 		}
 	}
 	if err := s.pluginAuthorize(ctx, grant.ActorID, checks); err != nil {

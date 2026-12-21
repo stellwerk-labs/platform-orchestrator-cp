@@ -4980,7 +4980,7 @@ components:
       additionalProperties: false
       required: [action, expected_revision, reason, proof]
       properties:
-        action: {type: string, enum: [prepare, activate, suspend, release]}
+        action: {type: string, enum: [prepare, activate, suspend, release, recover]}
         expected_revision: {type: integer, format: int64, minimum: 0}
         reason: {type: string, minLength: 1, maxLength: 4096}
         proof: {$ref: '#/components/schemas/PluginDelegationProof'}
@@ -5010,6 +5010,11 @@ components:
           additionalProperties: {type: string, format: uuid, nullable: true}
         revision: {type: integer, format: int64, minimum: 1}
         state: {type: string, enum: [prepared, active, suspended, released]}
+        recovery_module_fence:
+          description: The released Module operation fence after terminal recovery, or 0 if no Module operation existed. Present on successful recovery only.
+          type: integer
+          format: int64
+          minimum: 0
     PluginDispatchCheck:
       type: object
       additionalProperties: false
