@@ -65,4 +65,7 @@ type Configuration struct {
 	VaultURL  string `env:"VAULT_URL" validate:"url"`
 	VaultAuth string `env:"VAULT_AUTH" validate:"required"`
 	VaultRole string `env:"VAULT_ROLE"`
+
+	VaultAuthMount string `env:"VAULT_AUTH_MOUNT, default=kubernetes" validate:"required,startsnotwith=/,endsnotwith=/"`
+	VaultKVMount   string `env:"VAULT_KV_MOUNT, default=secret"       validate:"required,startsnotwith=/,endsnotwith=/"`
 }

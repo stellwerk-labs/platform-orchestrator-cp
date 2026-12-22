@@ -356,3 +356,7 @@ Final follow-up: fenced maintenance-level downgrades against concurrent policy w
 - Moved the existing host initialization block into `configurePluginHost` so a local TLS integration test can exercise the same Gateway, Manager and fixed Data Plane wiring used by startup. The existing per-client roots and nil defaults stay in their owning components. The command, Gateway and Manager unit tests and CI-pinned golangci-lint 2.14.0 passed.
 
 - The startup integration test used disposable PostgreSQL state and 2 independently generated CAs. Manager status and Gateway accepted the plugin CA, and the fixed Data Plane port accepted the platform CA. The inverse chain reached zero HTTP handlers at the same URLs. Integration-tag Go lint 2.14.0 reported 0 issues.
+
+## 2026-12-22: Central Vault
+
+The paths of the auth method and the KV engine are settings now (`VAULT_AUTH_MOUNT`, `VAULT_KV_MOUNT`). The Data Plane reads what the Control Plane writes, so both need the same KV path. The login path comes from golib `hvaultapi` 1.2.0, which also waits for Vault at startup.

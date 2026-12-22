@@ -187,7 +187,7 @@ func main() {
 	vaultHttpClient := &http.Client{
 		Transport: otelhttp.NewTransport(http.DefaultTransport),
 	}
-	hvaultapiClient, err := hvaultapi.NewWithDefaults(cfg.VaultURL, cfg.VaultAuth, cfg.VaultRole, vaultHttpClient, zap.L(), func(config *vaultapi.Config) {
+	hvaultapiClient, err := hvaultapi.NewWithAuthMount(cfg.VaultURL, cfg.VaultAuth, cfg.VaultRole, cfg.VaultAuthMount, vaultHttpClient, zap.L(), func(config *vaultapi.Config) {
 		config.MaxRetries = 2
 	})
 	if err != nil {
@@ -201,7 +201,7 @@ func main() {
 		MaintenanceDataPlaneURL:   cfg.DataPlaneUrl,
 		Database:                  db,
 		Logger:                    zap.L(),
-		Vault:                     vault.NewVaultClient(vaultApiClient, zap.L()),
+		Vault:                     vault.NewVaultClient(vaultApiClient, cfg.VaultKVMount, zap.L()),
 		Publisher:                 publisher,
 		DpClient:                  dpClient,
 		ProviderRetirementEnabled: cfg.ProviderRetirementEnabled,
