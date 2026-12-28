@@ -16,16 +16,24 @@ class CandidateReleaseTests(unittest.TestCase):
     def test_integration_dependencies_fail_closed_before_tests(self):
         workflow = Path(__file__).parents[1].joinpath(".github/workflows/ci.yaml").read_text()
         integration = workflow.split("\n  integration:\n", 1)[1].split("\n  commitlint:", 1)[0]
-        for name in ("IAM", "DP"):
+        for name in ("IAM", "DP", "RUNNER"):
             self.assertIn(f"{name}_IMAGE: ${{{{ vars.CORE_{name}_INTEGRATION_IMAGE }}}}", integration)
         script = textwrap.dedent(integration.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
-        image = "ghcr.io/stellwerk-labs/dependency@sha256:" + "a" * 64
-        for iam, dp, succeeds in ((image, image, True), ("", image, False),
-                                  (image, "", False), ("image:v2.2.0", image, False),
-                                  (image, "image@sha256:123", False)):
-            with self.subTest(iam=iam, dp=dp):
+
+        def image(service, enterprise=False):
+            owner = "jayonthenet" if enterprise else "stellwerk-labs"
+            suffix = "-enterprise" if enterprise else ""
+            return f"ghcr.io/{owner}/platform-orchestrator-{service}{suffix}@sha256:" + "a" * 64
+
+        iam, dp, runner = map(image, ("iam", "dp", "runner"))
+        cases = [(iam, dp, runner, True), (iam, dp, image("runner", True), True),
+                 ("", dp, runner, False), (iam, "", runner, False), (iam, dp, "", False),
+                 (runner, dp, runner, False), (iam, "image@sha256:123", runner, False),
+                 (iam, dp, runner + " trailing-input", False)]
+        for iam, dp, runner, succeeds in cases:
+            with self.subTest(iam=iam, dp=dp, runner=runner):
                 result = subprocess.run(["/bin/bash", "-c", script],
-                                        env={"IAM_IMAGE": iam, "DP_IMAGE": dp},
+                                        env={"IAM_IMAGE": iam, "DP_IMAGE": dp, "RUNNER_IMAGE": runner},
                                         capture_output=True, text=True, timeout=5)
                 self.assertEqual(result.returncode == 0, succeeds, result.stdout + result.stderr)
 

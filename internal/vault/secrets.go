@@ -8,7 +8,7 @@ import (
 	"github.com/hashicorp/vault/api"
 	"github.com/pkg/errors"
 	"github.com/stellwerk-labs/golib/hlogger"
-	"go.uber.org/zap"
+	"github.com/stellwerk-labs/golib/hvaultapi"
 )
 
 // UpsertSecret creates or updates the path in a KV store in vault
@@ -18,13 +18,13 @@ func (vlt *vaultClient) UpsertSecret(ctx context.Context, path string, data map[
 	if s, err := vlt.client.KVv2(vlt.path).Put(ctx, path, data); err != nil {
 		var vErr *api.ResponseError
 		if errors.As(err, &vErr) && vErr.StatusCode == http.StatusInternalServerError {
-			logger.Errorw("can't write secret to Vault secret engine", "secretKey", path, "err", err)
+			logger.Errorw("can't write secret to Vault secret engine", "status", vErr.StatusCode)
 			return 0, ErrUnexpectedSecretStoreError
 		}
-		return 0, errors.Wrapf(err, "failed to write Vault secret at path `%s`", path)
+		return 0, hvaultapi.RequestError("failed to write Vault secret at path", err)
 	} else {
 		if s.VersionMetadata == nil {
-			panic("unsupported Vault version used, v2 is required")
+			return 0, errors.New("Vault KV v2 write did not return version metadata")
 		}
 		return s.VersionMetadata.Version, nil
 	}
@@ -41,11 +41,11 @@ func (vlt *vaultClient) DeleteSecret(ctx context.Context, path string) error {
 				return ErrSecretNotFound
 			}
 			if vErr.StatusCode == http.StatusInternalServerError {
-				logger.Errorw("can't delete secret from Vault secret engine", zap.String("secretKey", path), zap.Error(err))
+				logger.Errorw("can't delete secret from Vault secret engine", "status", vErr.StatusCode)
 				return ErrUnexpectedSecretStoreError
 			}
 		}
-		return errors.Wrapf(err, "failed to delete Vault secret `%s`", path)
+		return hvaultapi.RequestError("failed to delete Vault secret", err)
 	}
 	return nil
 }

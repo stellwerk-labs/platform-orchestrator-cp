@@ -1,21 +1,23 @@
-DP_IMAGE ?= ghcr.io/stellwerk-labs/platform-orchestrator-dp:v2.0.0@sha256:275947e6176d45df02979d7d600e7ebb096561e46cd577049761e24e0a8ec9c3
-IAM_IMAGE ?= ghcr.io/stellwerk-labs/platform-orchestrator-iam@sha256:0fb4b3645ae2d7ccf366921c8d9490a6862cce111bdcb683ef6afcc852b40331
-# nats:2.12.15-alpine (multi-platform index), the disposable JetStream of test-integration-postgres.
-NATS_IMAGE ?= nats@sha256:b270f5e2428354c0335612694d7dd2fb588148e567a5757fdff325ef9c9332e6
+# Integration callers supply the reviewed data plane, identity and Runner images.
+# Disposable JetStream uses the same server image as the platform chart.
+NATS_IMAGE ?= nats@sha256:0991889c3f87631b510ecdf0cd0a93cc119bd4107c07f992419a1bd9349c6f7f
 
 compose.yaml: BUILD_ARGS := {"context":"../"}
 compose.yaml: ../score.yaml Makefile compose-mixins.yaml score.provisioners.yaml score.dp.yaml score.iam.yaml
+	@test -n "$(DP_IMAGE)" && test -n "$(IAM_IMAGE)" && test -n "$(RUNNER_IMAGE)" || \
+	  { echo 'Set DP_IMAGE, IAM_IMAGE and RUNNER_IMAGE to the reviewed compatible images.' >&2; exit 1; }
 	score-compose check-version '>=0.16.0'
 	score-compose init --no-sample
 	cp score.provisioners.yaml .score-compose/
 	cp score.dp.yaml score.iam.yaml .score-compose/
 	yq -i '.containers.platform-orchestrator-dp.image = "$(DP_IMAGE)"' .score-compose/score.dp.yaml
 	yq -i '.containers.platform-orchestrator-iam.image = "$(IAM_IMAGE)"' .score-compose/score.iam.yaml
-	score-compose generate ../score.yaml --build 'platform-orchestrator-cp=$(BUILD_ARGS)'
-	score-compose generate .score-compose/score.dp.yaml
-	score-compose generate .score-compose/score.iam.yaml
-	score-compose generate --publish 5432:postgres.default#platform-orchestrator-cp.postgres.host:5432 --publish 8081:platform-orchestrator-cp:8080 --publish 8082:platform-orchestrator-dp:8080 --publish 8083:platform-orchestrator-iam:8080
+	score-compose generate --quiet ../score.yaml --build 'platform-orchestrator-cp=$(BUILD_ARGS)'
+	score-compose generate --quiet .score-compose/score.dp.yaml
+	score-compose generate --quiet .score-compose/score.iam.yaml
+	score-compose generate --quiet --publish 5432:postgres.default#platform-orchestrator-cp.postgres.host:5432 --publish 8081:platform-orchestrator-cp:8080 --publish 8082:platform-orchestrator-dp:8080 --publish 8083:platform-orchestrator-iam:8080
 	yq eval-all '. as $$item ireduce ({}; . * $$item)' --inplace compose.yaml compose-mixins.yaml
+	RUNNER_IMAGE="$(RUNNER_IMAGE)" yq -i '(.services.nats-ready.image, .services.platform-orchestrator-dp-ready.image, .services.runner-gateway.image) = strenv(RUNNER_IMAGE)' compose.yaml
 
 .PHONY: build
 build: compose.yaml

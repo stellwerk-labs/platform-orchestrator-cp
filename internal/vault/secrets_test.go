@@ -29,7 +29,7 @@ func NewTestVaultClient(t *testing.T, baseURL string, httpClient *http.Client) V
 
 	logger, _ := hlogger.NewTestLogger()
 	return &vaultClient{
-		path:   "secret",
+		path:   "team/secret",
 		client: client,
 		logger: logger.Logger,
 	}
@@ -82,7 +82,7 @@ func TestUpsertSecret(t *testing.T) {
 				http.HandlerFunc(
 					func(w http.ResponseWriter, r *http.Request) {
 						switch r.URL.Path {
-						case "/v1/secret/data/path/to/secrets":
+						case "/v1/team/secret/data/path/to/secrets":
 							if r.Method != http.MethodPost && r.Method != http.MethodPut {
 								w.WriteHeader(http.StatusMethodNotAllowed)
 								return
@@ -179,7 +179,7 @@ func TestDeleteSecret(t *testing.T) {
 				http.HandlerFunc(
 					func(w http.ResponseWriter, r *http.Request) {
 						switch r.URL.Path {
-						case "/v1/secret/metadata/path/to/secrets":
+						case "/v1/team/secret/metadata/path/to/secrets":
 							if r.Method != http.MethodDelete {
 								w.WriteHeader(http.StatusMethodNotAllowed)
 								return

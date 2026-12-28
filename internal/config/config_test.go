@@ -141,3 +141,15 @@ func TestConfigurationDatabaseSSLMode(t *testing.T) {
 	require.NoError(t, hconfig.LoadConfigWithoutRetag(&cfg))
 	require.Equal(t, "require", cfg.DatabaseSSLMode)
 }
+
+func TestVaultMounts(t *testing.T) {
+	setRequiredEnvironment(t)
+	defaults, err := loadConfiguration()
+	require.NoError(t, err)
+	assert.Equal(t, "kubernetes", defaults.VaultAuthMount)
+	assert.Equal(t, "secret", defaults.VaultKVMount)
+
+	t.Setenv("VAULT_KV_MOUNT", "team/secret/")
+	_, err = loadConfiguration()
+	require.ErrorContains(t, err, "VaultKVMount")
+}

@@ -363,9 +363,14 @@ func (s *Server) UpdateRunner(ctx context.Context, request UpdateRunnerRequestOb
 		return UpdateRunner400JSONResponse{Generate400Response(err.Error())}, nil
 	}
 
-	// Construct updated runner
+	// Data Plane dispatch uses this timestamp with the immutable Runner UUID.
+	// Advance at PostgreSQL precision even on two writes within a tick or a clock regression.
+	updatedAt := time.Now().UTC().Truncate(time.Microsecond)
+	if !updatedAt.After(runner.UpdatedAt) {
+		updatedAt = runner.UpdatedAt.Add(time.Microsecond)
+	}
 	patch := &model.RunnerPatch{
-		UpdatedAt:                 time.Now().UTC(),
+		UpdatedAt:                 updatedAt,
 		Description:               opt.OfRef(request.Body.Description),
 		RunnerConfiguration:       ref.Ref(updatedRunnerCfg),
 		RunnerConfigurationSecret: patchRunnerCfgSecretPath,

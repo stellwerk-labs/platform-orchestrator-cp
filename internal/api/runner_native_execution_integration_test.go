@@ -127,7 +127,7 @@ func TestRunnerNativeExecutionHTTPRoundTrip(t *testing.T) {
 	vaultClient, err := vaultapi.NewClient(&vaultapi.Config{Address: address})
 	require.NoError(t, err)
 	vaultClient.SetToken(token)
-	secretStore := vault.NewVaultClient(vaultClient, zap.NewNop())
+	secretStore := vault.NewVaultClient(vaultClient, "secret", zap.NewNop())
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
