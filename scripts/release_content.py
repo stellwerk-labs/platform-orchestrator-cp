@@ -583,9 +583,13 @@ def known_vault_mount_config_tag(root, data, finding, buildinfo):
     offset = 5
     match = tag[offset:offset + 37]
     lines = buildinfo.splitlines()
-    target = {"build\tGOOS=linux", "build\tGOARCH=amd64", "build\tGOAMD64=v1"}
-    if (data[:6] != b"\x7fELF\x02\x01" or data[18:20] != b"\x3e\x00"
-            or len(lines) < 2 or not lines[0].endswith(": go1.26.12")
+    platforms = {b"\x3e\x00": ("amd64", "GOAMD64=v1"), b"\xb7\x00": ("arm64", "GOARM64=v8.0")}
+    platform = platforms.get(data[18:20])
+    if data[:6] != b"\x7fELF\x02\x01" or platform is None:
+        return False
+    arch, tuning = platform
+    target = {"build\tGOOS=linux", f"build\tGOARCH={arch}", f"build\t{tuning}"}
+    if (len(lines) < 2 or not lines[0].endswith(": go1.26.12")
             or lines[1].split() != ["path", "github.com/stellwerk-labs/platform-orchestrator-cp/cmd/server"]
             or not target.issubset(line.strip() for line in lines[2:])
             or finding.get("RuleID") != "generic-api-key" or finding.get("Match") != match.decode()
@@ -596,8 +600,9 @@ def known_vault_mount_config_tag(root, data, finding, buildinfo):
     if start < 0 or data[start:start + len(tag)] != tag or data.find(match, position + 1) != -1:
         return False
     # Raw numbered layer members can be scanned before the merged executable.
-    server = root / "amd64/opt/server/server"
-    return (server.resolve() == root.resolve() / "amd64/opt/server/server"
+    relative_server = Path(arch) / "opt/server/server"
+    server = root / relative_server
+    return (server.resolve() == root.resolve() / relative_server
             and server.is_file() and server.read_bytes() == data)
 
 

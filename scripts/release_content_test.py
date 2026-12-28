@@ -578,6 +578,14 @@ class ContentTests(unittest.TestCase):
             server.write_bytes(candidate)
             self.assertFalse(content.known_vault_mount_config_tag(self.root, candidate, result, metadata))
         self.assertFalse(content.known_vault_mount_config_tag(self.root, data + b"different bytes", finding, info))
+        arm_server = self.root / "arm64/opt/server/server"
+        arm_server.parent.mkdir(parents=True)
+        arm_data = elf("arm64") + tag + b"\0"
+        arm_info = info.replace("GOARCH=amd64", "GOARCH=arm64").replace("GOAMD64=v1", "GOARM64=v8.0")
+        arm_server.write_bytes(arm_data)
+        self.assertTrue(content.known_vault_mount_config_tag(self.root, arm_data, finding, arm_info))
+        self.assertFalse(content.known_vault_mount_config_tag(
+            self.root, arm_data, finding, arm_info.replace("GOARM64=v8.0", "GOARM64=v8.1")))
 
     def test_regular_stdin_detects_unrelated_secrets_across_scanner_boundaries(self):
         token = ("ghp_" + "".join(random.Random(71).sample(string.ascii_letters + string.digits, 36))).encode()
