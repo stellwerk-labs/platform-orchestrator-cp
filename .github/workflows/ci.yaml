@@ -694,7 +694,12 @@ jobs:
           set -euo pipefail
           case "$EVENT_NAME" in
             pull_request) base="$PR_BASE"; head="$PR_HEAD" ;;
-            push) base="$PUSH_BASE"; head="$GITHUB_SHA" ;;
+            push)
+              base="$PUSH_BASE"
+              if [[ "$GITHUB_REF" == refs/heads/qa/* && "$base" == 0000000000000000000000000000000000000000 ]]; then
+                base="refs/remotes/origin/$DEFAULT_BRANCH"
+              fi
+              head="$GITHUB_SHA" ;;
             workflow_dispatch)
               if [ "$TESTS_ONLY" = true ]; then base="$VERIFICATION_BASE_SHA";
               else base="refs/remotes/origin/$DEFAULT_BRANCH"; fi
