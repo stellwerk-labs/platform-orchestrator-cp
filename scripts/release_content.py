@@ -480,7 +480,7 @@ def scan(directory, forbidden=()):
 KIN_MODULE = "github.com/getkin/kin-openapi"
 KIN_VERSION = "v0.144.0"
 KIN_SUM = "h1:hIRcTH+KjLfkLpYU6bSSfdFpi0fZi1fp+hSPi4aQu9Y="
-BINARY_POLICY = "verified-public-compiler-literals-go1.26.12-v2"
+BINARY_POLICY = "verified-go1.26.12-binary-literals-v3"
 KIN_MATCH = "41678ee534db27563e9f7717169f4f1b0d2dc051912e2da8f8c9c33e724364b1"
 KIN_SECRET = "8b422fbcf44a15e60d9edc56c00c549209107dee95a0332e5cf560d4cbc961ab"
 KIN_BEFORE = "c70bd16e531b368f911bab880f76007541bf617d3488ae15455b1a389ea524da"
@@ -575,6 +575,30 @@ def known_google_literal_adjacency(data, finding, sums, buildinfo):
             if hashlib.sha256(literal).hexdigest() != checksum:
                 return False
     return bool(occurrences)
+
+
+def known_vault_mount_config_tag(root, data, finding, buildinfo):
+    # Gitleaks treats the literal Kubernetes default in the struct tag as a key.
+    tag = b'env:"VAULT_AUTH_MOUNT, default=kubernetes" validate:"required,startsnotwith=/,endsnotwith=/"'
+    offset = 5
+    match = tag[offset:offset + 37]
+    lines = buildinfo.splitlines()
+    target = {"build\tGOOS=linux", "build\tGOARCH=amd64", "build\tGOAMD64=v1"}
+    if (data[:6] != b"\x7fELF\x02\x01" or data[18:20] != b"\x3e\x00"
+            or len(lines) < 2 or not lines[0].endswith(": go1.26.12")
+            or lines[1].split() != ["path", "github.com/stellwerk-labs/platform-orchestrator-cp/cmd/server"]
+            or not target.issubset(line.strip() for line in lines[2:])
+            or finding.get("RuleID") != "generic-api-key" or finding.get("Match") != match.decode()
+            or finding.get("Secret") != match[18:36].decode()):
+        return False
+    position = data.find(match)
+    start = position - offset
+    if start < 0 or data[start:start + len(tag)] != tag or data.find(match, position + 1) != -1:
+        return False
+    # Raw numbered layer members can be scanned before the merged executable.
+    server = root / "amd64/opt/server/server"
+    return (server.resolve() == root.resolve() / "amd64/opt/server/server"
+            and server.is_file() and server.read_bytes() == data)
 
 
 def known_binary_finding(data, finding, sums, buildinfo):
@@ -752,7 +776,8 @@ def binary_scan(directory):
             raise ValueError("binary finding lacks verified Go build metadata")
         buildinfo = metadata.stdout.decode()
         for finding in findings:
-            if not known_binary_finding(data, finding, sums, buildinfo):
+            if (not known_binary_finding(data, finding, sums, buildinfo)
+                    and not known_vault_mount_config_tag(root, data, finding, buildinfo)):
                 raise ValueError("binary secret scan found unapproved content")
             accepted += 1
     # Binary data such as timezone databases has no exception. Batch its strings
