@@ -65,6 +65,9 @@ func main() {
 	if err := hconfig.LoadConfigWithoutRetag(cfg); err != nil {
 		zap.L().Fatal("failed to load config", zap.Error(err))
 	}
+	if err := hvaultapi.ValidateMountPath(cfg.VaultKVMount); err != nil {
+		zap.L().Fatal("invalid VAULT_KV_MOUNT", zap.Error(err))
+	}
 
 	if err := logw.ChangeLevel(cfg.LogLevel); err != nil {
 		zap.L().Fatal("error setting log level", zap.Error(err))
